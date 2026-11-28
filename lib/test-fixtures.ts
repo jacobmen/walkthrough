@@ -1,11 +1,7 @@
 import type {
-  Component,
-  OverlayOptions,
-  Theme,
-  ThemeBg,
-  ThemeColor,
-  TUI,
-} from "@oh-my-pi/pi-tui";
+  ExtensionTheme,
+  ExtensionUiHost,
+} from "@oh-my-pi/pi-coding-agent";
 
 import { type DiffFile, type DiffLine } from "./diff";
 
@@ -41,46 +37,27 @@ export function binaryFile(path: string): DiffFile {
 }
 
 /** Identity fake: every style call returns its input, so rendered text is plain. */
-export function identityTheme(): Theme {
+export function identityTheme(): ExtensionTheme {
   return {
-    fg: (_color: ThemeColor, text: string) => text,
+    fg: (_color: string, text: string) => text,
     bold: (text: string) => text,
-    bg: (_color: ThemeBg, text: string) => text,
-    bgFill: (_color: ThemeBg, text: string) => text,
-  } as unknown as Theme;
+    bg: (_color: string, text: string) => text,
+    style: (_tokens: string | undefined, text: string) => text,
+  } as unknown as ExtensionTheme;
 }
 
-/** Headless TUI fake: counts requestRender calls, exposes a fixed row count. */
-export function fakeTui(rows: number): {
-  tui: TUI;
+/** Headless UI fake: counts requestRender calls, exposes a fixed row count. */
+export function fakeUi(rows: number): {
+  ui: ExtensionUiHost;
   renderCount(): number;
-  overlays: { component: Component; options?: OverlayOptions }[];
 } {
   let renders = 0;
-  const overlays: { component: Component; options?: OverlayOptions }[] = [];
-  const tui = {
+  const ui = {
     requestRender: () => {
       renders++;
     },
-    terminal: { rows },
-    showOverlay: (component: Component, options?: OverlayOptions) => {
-      const entry: { component: Component; options?: OverlayOptions } = {
-        component,
-      };
-      if (options !== undefined) entry.options = options;
-      overlays.push(entry);
-      return {
-        hide: () => {
-          const index = overlays.indexOf(entry);
-          if (index !== -1) overlays.splice(index, 1);
-        },
-        setHidden: () => {},
-        isHidden: () => !overlays.includes(entry),
-      };
-    },
-    hideOverlay: () => {
-      overlays.pop();
-    },
-  } as unknown as TUI;
-  return { tui, renderCount: () => renders, overlays };
+    size: () => ({ columns: 80, rows }),
+    suspend: (run: () => Promise<unknown>) => run(),
+  } as unknown as ExtensionUiHost;
+  return { ui, renderCount: () => renders };
 }

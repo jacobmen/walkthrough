@@ -1,23 +1,19 @@
-import {
-  Box,
-  type Component,
-  Text,
-  type Theme,
-  visibleWidth,
-} from "@oh-my-pi/pi-tui";
+import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
+import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
+import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import { command, KeyTrie } from "./keymap";
 
 export type HelpEntry = { label: string; description: string };
 
 /** Small bordered window listing every keybinding, one per line. */
-export class HelpOverlay implements Component {
+export class HelpOverlay {
   readonly width: number;
   readonly #keys: KeyTrie;
-  readonly #box: Box;
+  readonly #rows: string[];
 
   constructor(
-    theme: Theme,
+    theme: ExtensionTheme,
     entries: readonly HelpEntry[],
     onClose: () => void,
   ) {
@@ -29,7 +25,8 @@ export class HelpOverlay implements Component {
       const label = theme.fg("accent", entry.label.padEnd(maxLabelWidth));
       return `${label}  ${entry.description}`;
     });
-    this.width = Math.max(0, ...rows.map(visibleWidth)) + 4;
+    const innerWidth = Math.max(0, ...rows.map(visibleWidth));
+    this.width = innerWidth + 4;
 
     this.#keys = new KeyTrie({
       q: command(onClose),
@@ -38,29 +35,23 @@ export class HelpOverlay implements Component {
       "?": command(onClose),
     });
 
-    const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text), {
-      chars: {
-        topLeft: "╭",
-        topRight: "╮",
-        bottomLeft: "╰",
-        bottomRight: "╯",
-        horizontal: "─",
-        vertical: "│",
-      },
-      color: (text) => theme.fg("dim", text),
-    });
-    box.setIgnoreTight(true);
-    for (const row of rows) {
-      box.addChild(new Text(row, 0, 0));
-    }
-    this.#box = box;
+    const border = "─".repeat(innerWidth + 2);
+    this.#rows = [
+      theme.fg("dim", `╭${border}╮`),
+      ...rows.map(
+        (row) =>
+          `${theme.fg("dim", "│")}${theme.bg("customMessageBg", ` ${padTo(row, innerWidth)} `)}${theme.fg("dim", "│")}`,
+      ),
+      theme.fg("dim", `╰${border}╯`),
+    ];
   }
 
   render(width: number): readonly string[] {
-    return this.#box.render(Math.min(width, this.width));
+    if (width >= this.width) return this.#rows;
+    return this.#rows.map((row) => sliceColumns(row, 0, width));
   }
 
-  handleInput(data: string): void {
-    this.#keys.handleInput(data);
+  handleKey(key: KeyEvent): void {
+    this.#keys.handleKey(key);
   }
 }

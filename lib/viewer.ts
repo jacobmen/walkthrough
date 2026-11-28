@@ -1,20 +1,24 @@
+import type {
+  ExtensionRows,
+  ExtensionTheme,
+  ExtensionUiHost,
+  KeyId,
+} from "@oh-my-pi/pi-coding-agent";
+import type { InputEvent } from "@oh-my-pi/pi-tui/driver/contract";
+import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
+import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
+import { singleLine } from "@oh-my-pi/pi-tui/text/sanitize";
 import {
-  applyBackgroundToLine,
-  type Component,
-  Input,
-  type KeyId,
-  matchesKey,
-  type OverlayHandle,
-  singleLine,
-  type Theme,
-  truncateToWidth,
-  type TUI,
+  sliceColumns,
+  truncate,
   visibleWidth,
-} from "@oh-my-pi/pi-tui";
+} from "@oh-my-pi/pi-tui/text/width";
 
 import { type DiffFile, diffLineNumber } from "./diff";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import { command, type Keymap, KeyTrie, prefix } from "./keymap";
+import { LineInput } from "./line-input";
+import { fillBackground } from "./paint";
 import {
   applyComment,
   buildRows,
@@ -65,25 +69,38 @@ function helpEntries(bindings: readonly BindingSpec[]): HelpEntry[] {
   return entries;
 }
 
-export class WalkthroughViewer implements Component {
-  readonly #tui: TUI;
-  readonly #theme: Theme;
+function overlayRow(
+  row: string,
+  box: string,
+  indent: number,
+  width: number,
+): string {
+  const left = sliceColumns(row, 0, indent);
+  const gap = " ".repeat(Math.max(0, indent - visibleWidth(left)));
+  return (
+    left + gap + box + sliceColumns(row, indent + visibleWidth(box), width)
+  );
+}
+
+export class WalkthroughViewer implements ExtensionRows {
+  readonly #ui: ExtensionUiHost;
+  readonly #theme: ExtensionTheme;
   readonly #done: (result: null) => void;
   #entries: NonEmpty<Entry>;
-  #annotating: { input: Input } | null = null;
+  #annotating: { input: LineInput } | null = null;
   #confirmQuit = false;
   #lastViewportRows = 20;
   readonly #bindings: BindingSpec[];
   readonly #keys: KeyTrie;
-  #helpHandle: OverlayHandle | null = null;
+  #help: HelpOverlay | null = null;
 
   constructor(
     files: NonEmpty<DiffFile>,
-    tui: TUI,
-    theme: Theme,
+    ui: ExtensionUiHost,
+    theme: ExtensionTheme,
     done: (result: null) => void,
   ) {
-    this.#tui = tui;
+    this.#ui = ui;
     this.#theme = theme;
     this.#done = done;
 
@@ -214,7 +231,7 @@ export class WalkthroughViewer implements Component {
       keymap[spec.key] =
         "children" in spec ? prefix(spec.children) : command(spec.run);
     }
-    this.#keys = new KeyTrie(keymap, () => this.#tui.requestRender());
+    this.#keys = new KeyTrie(keymap, () => this.#ui.requestRender());
   }
 
   get #current(): Entry {
@@ -226,24 +243,42 @@ export class WalkthroughViewer implements Component {
   }
 
   handleInput(data: string): void {
+    for (const event of decodeInput(data)) this.#onInputEvent(event);
+  }
+
+  #onInputEvent(event: InputEvent): void {
+    if (event.type === "key") {
+      this.#handleKey(event.key);
+    } else if (event.type === "paste" && this.#annotating) {
+      this.#annotating.input.insertText(event.paste.text);
+      this.#ui.requestRender();
+    }
+  }
+
+  #handleKey(key: KeyEvent): void {
     if (this.#annotating) {
-      this.#annotating.input.handleInput(data);
-      this.#tui.requestRender();
+      this.#annotating.input.handleKey(key);
+      this.#ui.requestRender();
       return;
     }
 
     if (this.#confirmQuit) {
-      if (matchesKey(data, "y")) {
+      if (key.id === "y") {
         clearComments(this.#files);
         this.#done(null);
-      } else if (matchesKey(data, "n") || matchesKey(data, "escape")) {
+      } else if (key.id === "n" || key.id === "escape") {
         this.#confirmQuit = false;
-        this.#tui.requestRender();
+        this.#ui.requestRender();
       }
       return;
     }
 
-    this.#keys.handleInput(data);
+    if (this.#help) {
+      this.#help.handleKey(key);
+      return;
+    }
+
+    this.#keys.handleKey(key);
   }
 
   render(width: number): readonly string[] {
@@ -256,7 +291,7 @@ export class WalkthroughViewer implements Component {
     const annotating = this.#annotating !== null;
     const viewportRows = Math.max(
       1,
-      this.#tui.terminal.rows - 2 - (annotating ? 1 : 0),
+      this.#ui.size().rows - 2 - (annotating ? 1 : 0),
     );
     // Pinned file header takes one row; Math.max guards tiny terminals.
     const bodyRows = Math.max(1, viewportRows - 1);
@@ -281,12 +316,26 @@ export class WalkthroughViewer implements Component {
     }
 
     // Pad the body so the overlay keeps a stable full-screen height.
-    while (rows.length < this.#tui.terminal.rows - (annotating ? 1 : 0)) {
+    while (rows.length < this.#ui.size().rows - (annotating ? 1 : 0)) {
       rows.push("");
     }
 
     if (this.#annotating) {
-      rows.push(this.#annotating.input.render(width)[0] ?? "");
+      rows.push(this.#annotating.input.render(width));
+    }
+
+    if (this.#help) {
+      const helpRows = this.#help.render(Math.min(width, this.#help.width));
+      const start = Math.max(
+        0,
+        Math.floor((viewportRows - helpRows.length) / 2),
+      );
+      const indent = Math.max(0, Math.floor((width - this.#help.width) / 2));
+      for (const [offset, helpRow] of helpRows.entries()) {
+        const at = start + offset;
+        if (at >= rows.length) break;
+        rows[at] = overlayRow(rows[at] ?? "", helpRow, indent, width);
+      }
     }
 
     return rows;
@@ -302,10 +351,7 @@ export class WalkthroughViewer implements Component {
         ? theme.fg("accent", theme.bold(this.#keys.pending))
         : theme.fg("dim", "? for help");
 
-    const body = truncateToWidth(
-      title,
-      Math.max(0, width - visibleWidth(right)),
-    );
+    const body = truncate(title, Math.max(0, width - visibleWidth(right)));
     const gap = " ".repeat(
       Math.max(0, width - visibleWidth(body) - visibleWidth(right)),
     );
@@ -320,7 +366,7 @@ export class WalkthroughViewer implements Component {
     );
     const status = theme.fg("muted", ` (${entry.file.status})`);
     const text = pos + theme.bold(entry.file.path) + status;
-    return visibleWidth(text) > width ? truncateToWidth(text, width) : text;
+    return visibleWidth(text) > width ? truncate(text, width) : text;
   }
 
   #renderRow(
@@ -355,13 +401,10 @@ export class WalkthroughViewer implements Component {
     }
 
     // Truncate to width first (ANSI-aware); the cursor fill pads to full width.
-    let lineText =
-      visibleWidth(text) > width ? truncateToWidth(text, width) : text;
+    let lineText = visibleWidth(text) > width ? truncate(text, width) : text;
     if (isCursor) {
-      // applyBackgroundToLine pads to width and re-opens the background after
-      // nested resets; bgFill re-applies it after full/background resets.
-      lineText = applyBackgroundToLine(lineText, width, (t) =>
-        theme.bgFill("selectedBg", t),
+      lineText = fillBackground(lineText, width, (t) =>
+        theme.bg("selectedBg", t),
       );
     }
     return lineText;
@@ -372,7 +415,7 @@ export class WalkthroughViewer implements Component {
     const next = moveCursor(entry.cursor, delta, entry.cursorRows.length);
     if (next !== entry.cursor) {
       entry.cursor = next;
-      this.#tui.requestRender();
+      this.#ui.requestRender();
     }
   }
 
@@ -383,7 +426,7 @@ export class WalkthroughViewer implements Component {
   #switchFile(direction: 1 | -1): void {
     if (this.#entries.length === 1) return; // single file: nothing to switch
     this.#entries = rotate(this.#entries, direction);
-    this.#tui.requestRender();
+    this.#ui.requestRender();
   }
 
   #startAnnotate(): void {
@@ -391,48 +434,42 @@ export class WalkthroughViewer implements Component {
     if (entry === undefined) return;
     const line = entry.row.line;
 
-    const input = new Input();
+    const input = new LineInput();
     input.prompt = `annotate L${diffLineNumber(line)}: `;
     input.setValue(line.comment ?? "");
     input.onSubmit = (value: string) => {
       applyComment(line, value);
       this.#annotating = null;
-      this.#tui.requestRender();
+      this.#ui.requestRender();
     };
     input.onEscape = () => {
       this.#annotating = null;
-      this.#tui.requestRender();
+      this.#ui.requestRender();
     };
 
     this.#annotating = { input };
-    this.#tui.requestRender();
+    this.#ui.requestRender();
   }
 
   #quit(): void {
     if (countComments(this.#files) > 0) {
       this.#confirmQuit = true;
-      this.#tui.requestRender();
+      this.#ui.requestRender();
     } else {
       this.#done(null);
     }
   }
 
   #openHelp(): void {
-    if (this.#helpHandle !== null) return;
-    const overlay = new HelpOverlay(
-      this.#theme,
-      helpEntries(this.#bindings),
-      () => this.#closeHelp(),
+    if (this.#help !== null) return;
+    this.#help = new HelpOverlay(this.#theme, helpEntries(this.#bindings), () =>
+      this.#closeHelp(),
     );
-    this.#helpHandle = this.#tui.showOverlay(overlay, {
-      anchor: "center",
-      width: overlay.width,
-      margin: 1,
-    });
+    this.#ui.requestRender();
   }
 
   #closeHelp(): void {
-    this.#helpHandle?.hide();
-    this.#helpHandle = null;
+    this.#help = null;
+    this.#ui.requestRender();
   }
 }

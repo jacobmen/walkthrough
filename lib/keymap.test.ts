@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
 
+import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
+
 import { command, KeyTrie, prefix } from "./keymap";
+
+function keyEvent(id: string): KeyEvent {
+  return { id, kind: "press", raw: id };
+}
 
 describe("KeyTrie", () => {
   test("runs a bound command", () => {
     let runs = 0;
     const trie = new KeyTrie({ j: command(() => runs++) });
 
-    trie.handleInput("j");
+    trie.handleKey(keyEvent("j"));
 
     expect(runs).toBe(1);
   });
@@ -19,7 +25,7 @@ describe("KeyTrie", () => {
       pendingChanges++;
     });
 
-    trie.handleInput("x");
+    trie.handleKey(keyEvent("x"));
 
     expect(runs).toBe(0);
     expect(pendingChanges).toBe(0);
@@ -32,11 +38,11 @@ describe("KeyTrie", () => {
       g: prefix({ g: command(() => runs++) }),
     });
 
-    trie.handleInput("g");
+    trie.handleKey(keyEvent("g"));
     expect(trie.pending).toBe("g");
     expect(runs).toBe(0);
 
-    trie.handleInput("g");
+    trie.handleKey(keyEvent("g"));
     expect(runs).toBe(1);
     expect(trie.pending).toBe("");
   });
@@ -47,8 +53,8 @@ describe("KeyTrie", () => {
       g: prefix({ g: command(() => runs++) }),
     });
 
-    trie.handleInput("g");
-    trie.handleInput("x");
+    trie.handleKey(keyEvent("g"));
+    trie.handleKey(keyEvent("x"));
 
     expect(trie.pending).toBe("");
     expect(runs).toBe(0);
@@ -60,13 +66,13 @@ describe("KeyTrie", () => {
       changes.push(trie.pending),
     );
 
-    trie.handleInput("g");
+    trie.handleKey(keyEvent("g"));
     expect(changes).toEqual(["g"]);
 
-    trie.handleInput("g");
+    trie.handleKey(keyEvent("g"));
     expect(changes).toEqual(["g", ""]);
 
-    trie.handleInput("x"); // unknown key with no chord held: no callback
+    trie.handleKey(keyEvent("x")); // unknown key with no chord held: no callback
     expect(changes).toEqual(["g", ""]);
   });
 });

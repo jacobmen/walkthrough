@@ -1,15 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
-import { visibleWidth } from "@oh-my-pi/pi-tui";
+import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import type { DiffFile } from "./diff";
-import type { HelpOverlay } from "./help-overlay";
 import { buildPrompt } from "./prompt";
 import { countComments } from "./review-model";
 import {
   add,
   binaryFile,
-  fakeTui,
+  fakeUi,
   identityTheme,
   textFile,
 } from "./test-fixtures";
@@ -28,10 +27,10 @@ function makeViewer() {
     textFile("b.ts", [{ header: "@@ -1,2 +1,2 @@", lines: lines.slice(2) }]),
   ];
 
-  const { tui, renderCount, overlays } = fakeTui(40);
+  const { ui, renderCount } = fakeUi(40);
   let doneCalls = 0;
 
-  const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {
+  const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {
     doneCalls++;
   });
 
@@ -40,7 +39,6 @@ function makeViewer() {
     files,
     lines,
     renderCount,
-    overlays,
     doneCalls: () => doneCalls,
   };
 }
@@ -168,8 +166,8 @@ describe("file switch", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("only.ts", [{ header: "@@", lines }]),
     ];
-    const { tui, renderCount } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui, renderCount } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80);
     viewer.handleInput("j"); // move within the single file
@@ -216,8 +214,8 @@ describe("cursor position restore across file switches", () => {
       ]),
       textFile("c.ts", [{ header: "@@ -1,2 +1,2 @@", lines: lines.slice(4) }]),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.handleInput("j"); // a.ts: beta
     viewer.handleInput("n"); // b.ts: gamma (first visit)
@@ -238,8 +236,8 @@ describe("cursor position restore across file switches", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
       textFile("small.ts", [{ header: "@@", lines: [add("small", 1)] }]),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80); // bodyRows = 37
     for (let i = 0; i < 40; i++) viewer.handleInput("j"); // cursor to row 40
@@ -264,8 +262,8 @@ describe("cursor position restore across file switches", () => {
       textFile("a.ts", [{ header: "@@", lines }]),
       binaryFile("logo.png"),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80);
     viewer.handleInput("j"); // a.ts: beta
@@ -288,8 +286,8 @@ describe("page keys", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
-    const { tui, renderCount } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui, renderCount } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80); // viewportRows = 38 → bodyRows = 37
     const before = renderCount();
@@ -308,8 +306,8 @@ describe("page keys", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80);
     viewer.handleInput("\x06");
@@ -325,9 +323,9 @@ describe("page keys", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
-    const { tui, renderCount } = fakeTui(40);
+    const { ui, renderCount } = fakeUi(40);
     let doneCalls = 0;
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {
       doneCalls++;
     });
 
@@ -349,8 +347,8 @@ describe("page keys", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80);
     viewer.handleInput("\x04");
@@ -368,8 +366,8 @@ describe("page keys", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80);
     viewer.handleInput("\x04");
@@ -387,8 +385,8 @@ describe("page keys", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80);
     viewer.handleInput("\x04");
@@ -599,8 +597,8 @@ describe("gg and G jumps", () => {
       textFile("a.ts", [{ header: "@@", lines: [add("alpha", 1)] }]),
       binaryFile("logo.png"),
     ];
-    const { tui, renderCount } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui, renderCount } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.handleInput("n");
     const before = renderCount();
@@ -702,8 +700,8 @@ describe("render shape", () => {
       textFile("a.ts", [{ header: "@@", lines: [add("alpha", 1)] }]),
       binaryFile("logo.png"),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     const first = viewer.render(80);
     expect(first[1]).toContain("[1/2] a.ts (modified)");
@@ -726,8 +724,8 @@ describe("render shape", () => {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
-    const { tui } = fakeTui(40);
-    const viewer = new WalkthroughViewer(files, tui, identityTheme(), () => {});
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
 
     viewer.render(80);
     for (let i = 0; i < 3; i++) viewer.handleInput("\x04"); // clamp to last line
@@ -751,48 +749,68 @@ describe("integration with buildPrompt", () => {
 });
 
 describe("help overlay", () => {
-  test("? opens the help overlay", () => {
+  const markers = [
+    "j / ↓",
+    "ctrl+f",
+    "page down",
+    "gg",
+    "G",
+    "q / esc",
+    "toggle this help",
+  ];
+
+  function helpIsOpen(viewer: WalkthroughViewer): boolean {
+    return viewer.render(80).some((row) => row.includes("toggle this help"));
+  }
+
+  test("? opens the help overlay and escape closes it", () => {
     const v = makeViewer();
 
     v.viewer.handleInput("?");
+    const open = v.viewer.render(80).join("\n");
+    for (const marker of markers) expect(open).toContain(marker);
 
-    expect(v.overlays.length).toBe(1);
-    const overlay = v.overlays[0]!.component as HelpOverlay;
-    expect(v.overlays[0]!.options).toEqual({
-      anchor: "center",
-      width: overlay.width,
-      margin: 1,
-    });
-    const text = overlay.render(200).join("\n");
-    expect(text).toContain("j / ↓");
-    expect(text).toContain("ctrl+f");
-    expect(text).toContain("page down");
-    expect(text).toContain("gg");
-    expect(text).toContain("G");
-    expect(text).toContain("q / esc");
-    expect(text).toContain("toggle this help");
-    expect(v.viewer.render(80).some((line) => line.includes("^f"))).toBe(false);
+    v.viewer.handleInput("\x1b");
+    const closed = v.viewer.render(80).join("\n");
+    for (const marker of markers) expect(closed).not.toContain(marker);
   });
 
-  test("the window hugs its content", () => {
+  test("diff text stays visible beside the box", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => add(`line${i}`, i + 1));
+    const files: NonEmpty<DiffFile> = [
+      textFile("big.ts", [{ header: "@@", lines }]),
+    ];
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+
+    viewer.handleInput("?");
+    const covered = viewer
+      .render(80)
+      .filter((row) => row.includes("│") && row.includes("+line"));
+    expect(covered.length).toBeGreaterThan(0);
+    for (const row of covered) {
+      expect(row.indexOf("│")).toBeGreaterThan(row.indexOf("+line"));
+    }
+  });
+
+  test("the window renders centered with a consistent width", () => {
     const v = makeViewer();
     v.viewer.handleInput("?");
 
-    const overlay = v.overlays[0]!.component as HelpOverlay;
-    for (const row of overlay.render(200)) {
-      expect(visibleWidth(row)).toBe(overlay.width);
-    }
+    const boxRows = v.viewer.render(80).filter((row) => /[│╭╰]/.test(row));
+    expect(boxRows.length).toBeGreaterThan(0);
+    const contentRows = boxRows.filter((row) => row.includes("│"));
+    expect(new Set(contentRows.map((row) => row.indexOf("│"))).size).toBe(1);
+    expect(new Set(boxRows.map(visibleWidth)).size).toBe(1);
   });
 
   test("q, ctrl+c, escape, and ? close the help overlay", () => {
     for (const key of ["q", "\x03", "\x1b", "?"]) {
       const v = makeViewer();
       v.viewer.handleInput("?");
+      v.viewer.handleInput(key);
 
-      const overlay = v.overlays[0]!.component as HelpOverlay;
-      overlay.handleInput(key);
-
-      expect(v.overlays.length).toBe(0);
+      expect(helpIsOpen(v.viewer)).toBe(false);
       expect(v.doneCalls()).toBe(0);
     }
   });
@@ -801,17 +819,17 @@ describe("help overlay", () => {
     const v = makeViewer();
     v.viewer.handleInput("?");
 
-    (v.overlays[0]!.component as HelpOverlay).handleInput("x");
+    v.viewer.handleInput("x");
 
-    expect(v.overlays.length).toBe(1);
+    expect(helpIsOpen(v.viewer)).toBe(true);
   });
 
   test("viewer keys work after closing", () => {
     const v = makeViewer();
     v.viewer.handleInput("?");
-    (v.overlays[0]!.component as HelpOverlay).handleInput("q");
+    v.viewer.handleInput("q");
 
-    expect(v.overlays.length).toBe(0);
+    expect(helpIsOpen(v.viewer)).toBe(false);
     expect(v.lines[0]!.comment).toBeUndefined();
 
     v.viewer.handleInput("j");

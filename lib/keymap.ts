@@ -1,4 +1,5 @@
-import { type KeyId, matchesKey } from "@oh-my-pi/pi-tui";
+import type { KeyId } from "@oh-my-pi/pi-coding-agent";
+import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
 
 export type KeyCommand = { kind: "command"; run: () => void };
 export type KeyPrefix = { kind: "prefix"; children: Keymap };
@@ -31,9 +32,9 @@ export class KeyTrie {
     return this.#pending === null ? "" : this.#pending.keys.join("");
   }
 
-  handleInput(data: string): void {
+  handleKey(key: KeyEvent): void {
     const hadPending = this.#pending !== null;
-    const match = this.#match(data);
+    const match = this.#match(key.id);
     if (match === undefined) {
       this.#reset();
       if (hadPending) this.#onPendingChange?.();
@@ -58,11 +59,11 @@ export class KeyTrie {
     this.#pending = null;
   }
 
-  #match(data: string): { key: KeyId; node: KeyBinding } | undefined {
+  #match(id: string): { key: KeyId; node: KeyBinding } | undefined {
     const keymap = this.#pending?.keymap ?? this.#root;
     for (const key of Object.keys(keymap) as KeyId[]) {
       const node = keymap[key];
-      if (node !== undefined && matchesKey(data, key)) return { key, node };
+      if (node !== undefined && key === id) return { key, node };
     }
     return undefined;
   }
