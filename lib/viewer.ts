@@ -14,10 +14,10 @@ import {
   visibleWidth,
 } from "@oh-my-pi/pi-tui/text/width";
 
+import { AnnotatePopup } from "./annotate-popup";
 import { type DiffFile, diffLineNumber } from "./diff";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import { command, type Keymap, KeyTrie, prefix } from "./keymap";
-import { LineInput } from "./line-input";
 import { fillBackground } from "./paint";
 import {
   applyComment,
@@ -87,7 +87,7 @@ export class WalkthroughViewer implements ExtensionRows {
   readonly #theme: ExtensionTheme;
   readonly #done: (result: null) => void;
   #entries: NonEmpty<Entry>;
-  #annotating: { input: LineInput } | null = null;
+  #annotating: AnnotatePopup | null = null;
   #confirmQuit = false;
   #lastViewportRows = 20;
   readonly #bindings: BindingSpec[];
@@ -250,14 +250,14 @@ export class WalkthroughViewer implements ExtensionRows {
     if (event.type === "key") {
       this.#handleKey(event.key);
     } else if (event.type === "paste" && this.#annotating) {
-      this.#annotating.input.insertText(event.paste.text);
+      this.#annotating.insertText(event.paste.text);
       this.#ui.requestRender();
     }
   }
 
   #handleKey(key: KeyEvent): void {
     if (this.#annotating) {
-      this.#annotating.input.handleKey(key);
+      this.#annotating.handleKey(key);
       this.#ui.requestRender();
       return;
     }
@@ -288,11 +288,7 @@ export class WalkthroughViewer implements ExtensionRows {
     rows.push(this.#renderTitle(commentCount, width));
     rows.push(this.#renderFileHeader(this.#current, width));
 
-    const annotating = this.#annotating !== null;
-    const viewportRows = Math.max(
-      1,
-      this.#ui.size().rows - 2 - (annotating ? 1 : 0),
-    );
+    const viewportRows = Math.max(1, this.#ui.size().rows - 2);
     // Pinned file header takes one row; Math.max guards tiny terminals.
     const bodyRows = Math.max(1, viewportRows - 1);
     this.#lastViewportRows = bodyRows;
@@ -316,12 +312,8 @@ export class WalkthroughViewer implements ExtensionRows {
     }
 
     // Pad the body so the overlay keeps a stable full-screen height.
-    while (rows.length < this.#ui.size().rows - (annotating ? 1 : 0)) {
+    while (rows.length < this.#ui.size().rows) {
       rows.push("");
-    }
-
-    if (this.#annotating) {
-      rows.push(this.#annotating.input.render(width));
     }
 
     if (this.#help) {
@@ -335,6 +327,18 @@ export class WalkthroughViewer implements ExtensionRows {
         const at = start + offset;
         if (at >= rows.length) break;
         rows[at] = overlayRow(rows[at] ?? "", helpRow, indent, width);
+      }
+    }
+
+    if (this.#annotating) {
+      const box = this.#annotating.render(width);
+      const boxWidth = visibleWidth(box[0] ?? "");
+      const start = Math.max(0, Math.floor((rows.length - box.length) / 2));
+      const indent = Math.max(0, Math.floor((width - boxWidth) / 2));
+      for (const [offset, boxRow] of box.entries()) {
+        const at = start + offset;
+        if (at >= rows.length) break;
+        rows[at] = overlayRow(rows[at] ?? "", boxRow, indent, width);
       }
     }
 
@@ -434,20 +438,22 @@ export class WalkthroughViewer implements ExtensionRows {
     if (entry === undefined) return;
     const line = entry.row.line;
 
-    const input = new LineInput();
-    input.prompt = `annotate L${diffLineNumber(line)}: `;
-    input.setValue(line.comment ?? "");
-    input.onSubmit = (value: string) => {
+    const popup = new AnnotatePopup(
+      this.#theme,
+      `annotate L${diffLineNumber(line)}`,
+      line.comment ?? "",
+    );
+    popup.onSubmit = (value: string) => {
       applyComment(line, value);
       this.#annotating = null;
       this.#ui.requestRender();
     };
-    input.onEscape = () => {
+    popup.onCancel = () => {
       this.#annotating = null;
       this.#ui.requestRender();
     };
 
-    this.#annotating = { input };
+    this.#annotating = popup;
     this.#ui.requestRender();
   }
 

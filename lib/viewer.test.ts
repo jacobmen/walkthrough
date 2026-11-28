@@ -102,7 +102,11 @@ describe("cursor movement and annotate", () => {
     v.viewer.handleInput("j"); // beta → L2
     v.viewer.handleInput("a");
 
-    expect(v.viewer.render(80).at(-1)).toContain("annotate L2:");
+    const boxTop = v.viewer
+      .render(80)
+      .find((row) => row.includes("annotate L2"));
+    expect(boxTop).toBeDefined();
+    expect(boxTop!.includes("╭─ annotate L2")).toBe(true);
   });
 });
 
@@ -442,6 +446,53 @@ describe("annotate prompt lifecycle", () => {
     v.viewer.handleInput("\r");
 
     expect(v.lines[0]!.comment).toBeUndefined();
+  });
+});
+
+describe("annotate popup", () => {
+  function bigViewer(rows: number): WalkthroughViewer {
+    const lines = Array.from({ length: rows }, (_, i) =>
+      add(`line${i}`, i + 1),
+    );
+    const files: NonEmpty<DiffFile> = [
+      textFile("big.ts", [{ header: "@@", lines }]),
+    ];
+    const { ui } = fakeUi(40);
+    return new WalkthroughViewer(files, ui, identityTheme(), () => {});
+  }
+
+  test("box renders centered with a one-cell margin", () => {
+    const v = makeViewer();
+    v.viewer.handleInput("a");
+
+    const out = v.viewer.render(80);
+
+    expect(out[18]).toContain("annotate L1");
+    expect(out[18]!.startsWith(" ╭")).toBe(true);
+    expect(out[19]!.startsWith(" │")).toBe(true);
+    expect(out[20]!.startsWith(" ╰")).toBe(true);
+  });
+
+  test("the popup no longer shrinks the viewport", () => {
+    const viewer = bigViewer(50);
+    viewer.handleInput("a");
+
+    const out = viewer.render(80);
+
+    expect(out.some((row) => row.includes("line35"))).toBe(true);
+  });
+
+  test("long input stays one row and scrolls horizontally at the width cap", () => {
+    const viewer = bigViewer(2);
+    viewer.handleInput("a");
+    for (const ch of "abcdefghij" + "x".repeat(90)) viewer.handleInput(ch);
+
+    const boxRows = viewer.render(80).filter((row) => /[╭╰│]/.test(row));
+
+    expect(boxRows.length).toBe(3);
+    const content = boxRows[1]!;
+    expect(content).toContain("xxxxxxxxxx");
+    expect(content).not.toContain("abcdefghij");
   });
 });
 

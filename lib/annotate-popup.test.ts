@@ -1,0 +1,185 @@
+import { describe, expect, test } from "bun:test";
+
+import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
+import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+
+import { AnnotatePopup } from "./annotate-popup";
+import { identityTheme } from "./test-fixtures";
+
+function key(id: string, text?: string): KeyEvent {
+  return text === undefined
+    ? { id, kind: "press", raw: id }
+    : { id, kind: "press", raw: text, text };
+}
+
+function popup(initialValue = ""): {
+  box: AnnotatePopup;
+  submitted: () => string | undefined;
+  cancelled: () => number;
+} {
+  const box = new AnnotatePopup(identityTheme(), "annotate L1", initialValue);
+  let submitted: string | undefined;
+  let cancelled = 0;
+  box.onSubmit = (value: string) => {
+    submitted = value;
+  };
+  box.onCancel = () => {
+    cancelled++;
+  };
+  return { box, submitted: () => submitted, cancelled: () => cancelled };
+}
+
+describe("AnnotatePopup editing", () => {
+  test("typing inserts at the cursor", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("ab");
+    box.handleKey(key("left"));
+    box.handleKey(key("x", "x"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("axb");
+  });
+
+  test("uppercase text inserts its text, not its id", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("a");
+    box.handleKey(key("shift+b", "B"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("aB");
+  });
+
+  test("backspace deletes before the cursor", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("abc");
+    box.handleKey(key("backspace"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("ab");
+  });
+
+  test("delete removes the character at the cursor", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("abc");
+    box.handleKey(key("left"));
+    box.handleKey(key("delete"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("ab");
+  });
+
+  test("home and end jump to the value edges", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("bc");
+    box.handleKey(key("home"));
+    box.handleKey(key("a", "a"));
+    box.handleKey(key("end"));
+    box.handleKey(key("d", "d"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("abcd");
+  });
+
+  test("enter submits the value", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("hello");
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("hello");
+  });
+
+  test("escape and ctrl+c fire onCancel", () => {
+    const { box, cancelled } = popup();
+
+    box.handleKey(key("escape"));
+    box.handleKey(key("ctrl+c"));
+
+    expect(cancelled()).toBe(2);
+  });
+
+  test("insertText inserts pasted text at the cursor", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("ab");
+    box.handleKey(key("left"));
+    box.insertText("XY");
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("aXYb");
+  });
+
+  test("insertText turns newlines and tabs into spaces", () => {
+    const { box, submitted } = popup();
+
+    box.insertText("a\nb\r\nc\td");
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("a b c d");
+  });
+
+  test("render draws the cursor as inverse video", () => {
+    const { box } = popup();
+
+    box.setValue("ab");
+    expect(box.render(120)[1]).toContain("ab\x1b[7m \x1b[27m");
+
+    box.setValue("ab");
+    box.handleKey(key("left"));
+    expect(box.render(120)[1]).toContain("a\x1b[7mb\x1b[27m");
+  });
+});
+
+describe("AnnotatePopup layout", () => {
+  test("empty value renders a box exactly 3 rows and 80 wide in a wide terminal", () => {
+    const { box } = popup();
+
+    const rows = box.render(120);
+
+    expect(rows.length).toBe(3);
+    for (const row of rows) expect(visibleWidth(row)).toBe(80);
+  });
+
+  test("the box grows with the text and shrinks back, one content row throughout", () => {
+    const { box } = popup();
+
+    for (const ch of "x".repeat(90)) box.insertText(ch);
+    let rows = box.render(120);
+    expect(rows.length).toBe(3);
+    expect(visibleWidth(rows[0]!)).toBe(95);
+
+    for (let i = 0; i < 30; i++) box.handleKey(key("backspace"));
+    rows = box.render(120);
+    expect(rows.length).toBe(3);
+    expect(visibleWidth(rows[0]!)).toBe(80);
+  });
+
+  test("at the width cap the box scrolls horizontally to keep the cursor visible", () => {
+    const { box } = popup();
+
+    box.setValue("abcdefghij" + "x".repeat(90));
+    const rows = box.render(80);
+    expect(rows.length).toBe(3);
+    expect(visibleWidth(rows[0]!)).toBe(78);
+    const content = rows[1]!;
+    expect(content).toContain("xxxxxxxxxx");
+    expect(content).not.toContain("abcdefghij");
+
+    box.handleKey(key("home"));
+    const plain = box.render(80)[1]!.replace(/\x1b\[[0-9;]*m/g, "");
+    expect(plain).toContain("abcdefghij");
+  });
+
+  test("all three box rows share one visible width", () => {
+    const { box } = popup("a comment of some length");
+
+    const rows = box.render(80);
+
+    expect(new Set(rows.map((row) => visibleWidth(row))).size).toBe(1);
+  });
+});
