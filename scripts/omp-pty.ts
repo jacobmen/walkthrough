@@ -134,7 +134,7 @@ export function lastFrame(raw: string, rows: number): string[] {
   const lines = stripAnsi(raw.slice(start))
     .split(/\r?\n/)
     .map((line) => line.replaceAll("\r", ""));
-  while (lines.length > 0 && lines.at(-1)!.trim() === "") lines.pop();
+  while (lines.at(-1)?.trim() === "") lines.pop();
   return lines.slice(-rows);
 }
 
@@ -260,7 +260,8 @@ export async function runPtySession(options: RunOptions): Promise<RunResult> {
           );
         }
       }
-      if ((step.delayMs ?? 0) > 0) await Bun.sleep(step.delayMs!);
+      const delayMs = step.delayMs ?? 0;
+      if (delayMs > 0) await Bun.sleep(delayMs);
       if (step.type !== undefined) {
         // Separate writes keep each keystroke its own read chunk; a
         // coalesced burst skips per-key handling like slash autocomplete.
@@ -338,7 +339,12 @@ export function validateSteps(steps: unknown): Step[] {
       (typeof timeoutMs !== "number" || timeoutMs <= 0)
     )
       throw new Error(`step ${index}: "timeoutMs" must be a positive number`);
-    return step as Step;
+    const common: { wait?: string; delayMs?: number; timeoutMs?: number } = {};
+    if (wait !== undefined) common.wait = wait;
+    if (delayMs !== undefined) common.delayMs = delayMs;
+    if (timeoutMs !== undefined) common.timeoutMs = timeoutMs;
+    if (keys !== undefined) return { ...common, keys };
+    return { ...common, type: type! };
   });
 }
 
@@ -415,9 +421,10 @@ function parseArgs(argv: string[]): Config {
   }
   if (config.steps.length === 0)
     throw new Error("no steps: pass --steps or --steps-json");
-  if (rest.length > 0) {
-    config.command = rest[0]!;
-    config.args = rest.slice(1);
+  const [command, ...args] = rest;
+  if (command !== undefined) {
+    config.command = command;
+    config.args = args;
   }
   return config;
 }

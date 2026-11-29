@@ -17,15 +17,16 @@ function popup(initialValue = ""): {
   submitted: () => string | undefined;
   cancelled: () => number;
 } {
-  const box = new AnnotatePopup(identityTheme(), "annotate L1", initialValue);
   let submitted: string | undefined;
   let cancelled = 0;
-  box.onSubmit = (value: string) => {
-    submitted = value;
-  };
-  box.onCancel = () => {
-    cancelled++;
-  };
+  const box = new AnnotatePopup(identityTheme(), "annotate L1", initialValue, {
+    onSubmit: (value: string) => {
+      submitted = value;
+    },
+    onCancel: () => {
+      cancelled++;
+    },
+  });
   return { box, submitted: () => submitted, cancelled: () => cancelled };
 }
 

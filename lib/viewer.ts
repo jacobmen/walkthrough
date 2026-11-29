@@ -33,7 +33,7 @@ import {
 
 export type NonEmpty<T> = [T, ...T[]];
 
-export function nonEmpty<T>(items: T[]): items is NonEmpty<T> {
+export function nonEmpty<T>(items: readonly T[]): items is NonEmpty<T> {
   return items.length > 0;
 }
 
@@ -86,6 +86,7 @@ export class WalkthroughViewer implements ExtensionRows {
   readonly #ui: ExtensionUiHost;
   readonly #theme: ExtensionTheme;
   readonly #done: (result: null) => void;
+  readonly #files: DiffFile[];
   #entries: NonEmpty<Entry>;
   #annotating: AnnotatePopup | null = null;
   #confirmQuit = false;
@@ -111,6 +112,7 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#ui = ui;
     this.#theme = theme;
     this.#done = done;
+    this.#files = files;
 
     const [first, ...rest] = files;
     this.#entries = [
@@ -246,10 +248,6 @@ export class WalkthroughViewer implements ExtensionRows {
     return this.#entries[0];
   }
 
-  get #files(): DiffFile[] {
-    return this.#entries.map((entry) => entry.file);
-  }
-
   handleInput(data: string): void {
     for (const event of decodeInput(data)) this.#onInputEvent(event);
   }
@@ -289,13 +287,14 @@ export class WalkthroughViewer implements ExtensionRows {
   }
 
   render(width: number): readonly string[] {
+    const { rows: terminalRows } = this.#ui.size();
     const commentCount = countComments(this.#files);
 
     const rows: string[] = [];
     rows.push(this.#renderTitle(commentCount, width));
     rows.push(this.#renderFileHeader(this.#current, width));
 
-    const viewportRows = Math.max(1, this.#ui.size().rows - 2);
+    const viewportRows = Math.max(1, terminalRows - 2);
     // Pinned file header takes one row; Math.max guards tiny terminals.
     const bodyRows = Math.max(1, viewportRows - 1);
     this.#lastViewportRows = bodyRows;
@@ -319,7 +318,7 @@ export class WalkthroughViewer implements ExtensionRows {
     }
 
     // Pad the body so the overlay keeps a stable full-screen height.
-    while (rows.length < this.#ui.size().rows) {
+    while (rows.length < terminalRows) {
       rows.push("");
     }
 
@@ -449,16 +448,18 @@ export class WalkthroughViewer implements ExtensionRows {
       this.#theme,
       `annotate L${diffLineNumber(line)}`,
       line.comment ?? "",
+      {
+        onSubmit: (value: string) => {
+          applyComment(line, value);
+          this.#annotating = null;
+          this.#ui.requestRender();
+        },
+        onCancel: () => {
+          this.#annotating = null;
+          this.#ui.requestRender();
+        },
+      },
     );
-    popup.onSubmit = (value: string) => {
-      applyComment(line, value);
-      this.#annotating = null;
-      this.#ui.requestRender();
-    };
-    popup.onCancel = () => {
-      this.#annotating = null;
-      this.#ui.requestRender();
-    };
 
     this.#annotating = popup;
     this.#ui.requestRender();

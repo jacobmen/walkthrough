@@ -71,10 +71,9 @@ export class KeyTrie {
 
   #match(id: string): { key: KeyId; node: KeyCommand | KeyPrefix } | undefined {
     const keymap = this.#pending?.keymap ?? this.#root;
-    for (const key of Object.keys(keymap) as KeyId[]) {
-      const node = keymap[key];
-      if (node !== undefined && key === id) return { key, node };
-    }
-    return undefined;
+    if (!Object.hasOwn(keymap, id)) return undefined;
+    const node = keymap[id as KeyId];
+    if (node === undefined) return undefined;
+    return { key: id as KeyId, node };
   }
 }

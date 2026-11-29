@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-import { captureDiff } from "./lib/diff";
+import { captureDiff, type DiffFile } from "./lib/diff";
 import { buildPrompt } from "./lib/prompt";
 import { nonEmpty, WalkthroughViewer } from "./lib/viewer";
 
@@ -13,7 +13,7 @@ export default function walkthrough(pi: ExtensionAPI) {
         return;
       }
 
-      let files;
+      let files: DiffFile[];
       try {
         files = await captureDiff(pi.exec, ctx.cwd);
       } catch (err) {

@@ -25,15 +25,15 @@ describe("buildRows", () => {
 
     expect(rows).toEqual([
       { kind: "hunkHeader", header: "@@ -1,1 +1,1 @@" },
-      { kind: "diffLine", file, line: l1 },
+      { kind: "diffLine", line: l1 },
       { kind: "hunkHeader", header: "@@ -3,1 +3,1 @@" },
-      { kind: "diffLine", file, line: l2 },
-      { kind: "diffLine", file, line: l3 },
+      { kind: "diffLine", line: l2 },
+      { kind: "diffLine", line: l3 },
     ]);
     expect(cursorRows).toEqual([
-      { rowIndex: 1, row: { kind: "diffLine", file, line: l1 } },
-      { rowIndex: 3, row: { kind: "diffLine", file, line: l2 } },
-      { rowIndex: 4, row: { kind: "diffLine", file, line: l3 } },
+      { rowIndex: 1, row: { kind: "diffLine", line: l1 } },
+      { rowIndex: 3, row: { kind: "diffLine", line: l2 } },
+      { rowIndex: 4, row: { kind: "diffLine", line: l3 } },
     ]);
   });
 
@@ -45,7 +45,7 @@ describe("buildRows", () => {
     expect(cursorRows).toEqual([]);
   });
 
-  test("per-file rows keep the file reference", () => {
+  test("cursor rows point at diffLine rows", () => {
     const l1 = add("x", 1);
     const binary = binaryFile("img.png");
     const text = textFile("f.ts", [{ header: "@@", lines: [l1] }]);
@@ -57,10 +57,10 @@ describe("buildRows", () => {
     const textOut = buildRows(text);
     expect(textOut.rows).toEqual([
       { kind: "hunkHeader", header: "@@" },
-      { kind: "diffLine", file: text, line: l1 },
+      { kind: "diffLine", line: l1 },
     ]);
     expect(textOut.cursorRows).toEqual([
-      { rowIndex: 1, row: { kind: "diffLine", file: text, line: l1 } },
+      { rowIndex: 1, row: { kind: "diffLine", line: l1 } },
     ]);
   });
 });

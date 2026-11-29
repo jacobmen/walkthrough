@@ -9,17 +9,24 @@ const CHROME_WIDTH = 4; // two │ borders plus one padding cell on each side.
 
 /** Bordered single-row input that floats centered over the diff. */
 export class AnnotatePopup {
-  onSubmit: (value: string) => void = () => {};
-  onCancel: () => void = () => {};
+  readonly #onSubmit: (value: string) => void;
+  readonly #onCancel: () => void;
   readonly #theme: ExtensionTheme;
   readonly #label: string;
   #value = "";
   #cursor = 0;
   #scroll = 0;
 
-  constructor(theme: ExtensionTheme, label: string, initialValue: string) {
+  constructor(
+    theme: ExtensionTheme,
+    label: string,
+    initialValue: string,
+    handlers: { onSubmit: (value: string) => void; onCancel: () => void },
+  ) {
     this.#theme = theme;
     this.#label = label;
+    this.#onSubmit = handlers.onSubmit;
+    this.#onCancel = handlers.onCancel;
     this.setValue(initialValue);
   }
 
@@ -39,9 +46,9 @@ export class AnnotatePopup {
   }
 
   readonly #keys = new KeyTrie({
-    enter: command(() => this.onSubmit(this.#value)),
-    escape: command(() => this.onCancel()),
-    "ctrl+c": command(() => this.onCancel()),
+    enter: command(() => this.#onSubmit(this.#value)),
+    escape: command(() => this.#onCancel()),
+    "ctrl+c": command(() => this.#onCancel()),
     backspace: command(() => {
       if (this.#cursor > 0) {
         this.#value =

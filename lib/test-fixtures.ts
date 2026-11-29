@@ -3,7 +3,7 @@ import type {
   ExtensionUiHost,
 } from "@oh-my-pi/pi-coding-agent";
 
-import { type DiffFile, type DiffLine } from "./diff";
+import { type DiffFile, type DiffHunk, type DiffLine } from "./diff";
 
 type ContextLine = Extract<DiffLine, { kind: "context" }>;
 type AddLine = Extract<DiffLine, { kind: "add" }>;
@@ -25,10 +25,7 @@ export function del(content: string, oldLine: number): DelLine {
   return { kind: "del", content, oldLine };
 }
 
-export function textFile(
-  path: string,
-  hunks: { header: string; lines: DiffLine[] }[],
-): DiffFile {
+export function textFile(path: string, hunks: DiffHunk[]): DiffFile {
   return { kind: "text", path, status: "modified", hunks };
 }
 

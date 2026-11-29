@@ -6,7 +6,7 @@ type CommentedLine = DiffLine & { comment: string };
  * Build the omp prompt from commented diff lines, grouped by file in diff order.
  * Returns "" when no comments exist.
  */
-export function buildPrompt(files: DiffFile[]): string {
+export function buildPrompt(files: readonly DiffFile[]): string {
   const sections: string[] = [];
   for (const file of files) {
     if (file.kind !== "text") continue;
@@ -15,7 +15,7 @@ export function buildPrompt(files: DiffFile[]): string {
       for (const line of hunk.lines) {
         const comment = line.comment?.trim();
         if (comment) {
-          commented.push({ ...line, comment } as CommentedLine);
+          commented.push({ ...line, comment });
         }
       }
     }

@@ -3,7 +3,7 @@ import type { DiffFile, DiffLine } from "./diff";
 export type Row =
   | { kind: "placeholder" }
   | { kind: "hunkHeader"; header: string }
-  | { kind: "diffLine"; file: DiffFile; line: DiffLine };
+  | { kind: "diffLine"; line: DiffLine };
 
 /** Cursor-navigable row: its position in `rows` plus the diffLine row itself. */
 export type CursorRow = {
@@ -22,7 +22,7 @@ export function buildRows(file: DiffFile): {
     for (const hunk of file.hunks) {
       rows.push({ kind: "hunkHeader", header: hunk.header });
       for (const line of hunk.lines) {
-        rows.push({ kind: "diffLine", file, line });
+        rows.push({ kind: "diffLine", line });
       }
     }
   }
@@ -43,7 +43,10 @@ export function moveCursor(
   return Math.min(Math.max(cursor + delta, 0), cursorRowCount - 1);
 }
 
-export function gutterWidths(rows: Row[]): { maxOld: number; maxNew: number } {
+export function gutterWidths(rows: readonly Row[]): {
+  maxOld: number;
+  maxNew: number;
+} {
   let maxOld = 0;
   let maxNew = 0;
   for (const row of rows) {
@@ -61,7 +64,7 @@ export function gutterWidths(rows: Row[]): { maxOld: number; maxNew: number } {
   return { maxOld, maxNew };
 }
 
-export function countComments(files: DiffFile[]): number {
+export function countComments(files: readonly DiffFile[]): number {
   let count = 0;
   for (const file of files) {
     if (file.kind !== "text") continue;
@@ -83,7 +86,7 @@ export function applyComment(line: DiffLine, raw: string): void {
   }
 }
 
-export function clearComments(files: DiffFile[]): void {
+export function clearComments(files: readonly DiffFile[]): void {
   for (const file of files) {
     if (file.kind !== "text") continue;
     for (const hunk of file.hunks) {
