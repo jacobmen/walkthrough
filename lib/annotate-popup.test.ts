@@ -133,6 +133,28 @@ describe("AnnotatePopup editing", () => {
     box.handleKey(key("left"));
     expect(box.render(120)[1]).toContain("a\x1b[7mb\x1b[27m");
   });
+
+  test("keys without text are ignored", () => {
+    const { box, submitted, cancelled } = popup();
+
+    box.setValue("ab");
+    box.handleKey(key("f5"));
+    box.handleKey(key("tab"));
+    box.handleKey(key("pageUp"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("ab");
+    expect(cancelled()).toBe(0);
+  });
+
+  test("space inserts a space", () => {
+    const { box, submitted } = popup();
+
+    box.handleKey(key("space", " "));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe(" ");
+  });
 });
 
 describe("AnnotatePopup layout", () => {

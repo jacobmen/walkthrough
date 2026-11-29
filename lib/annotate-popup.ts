@@ -2,6 +2,8 @@ import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
 import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
 import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
+import { anyKey, catchAll, command, KeyTrie } from "./keymap";
+
 const INITIAL_WIDTH = 80;
 const CHROME_WIDTH = 4; // two │ borders plus one padding cell on each side.
 
@@ -36,54 +38,48 @@ export class AnnotatePopup {
     this.#cursor += clean.length;
   }
 
-  handleKey(key: KeyEvent): void {
-    const { id } = key;
-    if (id === "enter") {
-      this.onSubmit(this.#value);
-      return;
-    }
-    if (id === "escape" || id === "ctrl+c") {
-      this.onCancel();
-      return;
-    }
-    if (id === "backspace") {
+  readonly #keys = new KeyTrie({
+    enter: command(() => this.onSubmit(this.#value)),
+    escape: command(() => this.onCancel()),
+    "ctrl+c": command(() => this.onCancel()),
+    backspace: command(() => {
       if (this.#cursor > 0) {
         this.#value =
           this.#value.slice(0, this.#cursor - 1) +
           this.#value.slice(this.#cursor);
         this.#cursor--;
       }
-      return;
-    }
-    if (id === "delete") {
+    }),
+    delete: command(() => {
       this.#value =
         this.#value.slice(0, this.#cursor) +
         this.#value.slice(this.#cursor + 1);
-      return;
-    }
-    if (id === "left") {
+    }),
+    left: command(() => {
       if (this.#cursor > 0) this.#cursor--;
-      return;
-    }
-    if (id === "right") {
+    }),
+    right: command(() => {
       if (this.#cursor < this.#value.length) this.#cursor++;
-      return;
-    }
-    if (id === "home") {
+    }),
+    home: command(() => {
       this.#cursor = 0;
-      return;
-    }
-    if (id === "end") {
+    }),
+    end: command(() => {
       this.#cursor = this.#value.length;
-      return;
-    }
-    if (
-      key.text !== undefined &&
-      !id.startsWith("ctrl+") &&
-      !id.startsWith("alt+")
-    ) {
-      this.insertText(key.text);
-    }
+    }),
+    [anyKey]: catchAll((key) => {
+      if (
+        key.text !== undefined &&
+        !key.id.startsWith("ctrl+") &&
+        !key.id.startsWith("alt+")
+      ) {
+        this.insertText(key.text);
+      }
+    }),
+  });
+
+  handleKey(key: KeyEvent): void {
+    this.#keys.handleKey(key);
   }
 
   render(width: number): readonly string[] {

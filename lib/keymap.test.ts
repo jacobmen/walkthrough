@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
 
-import { command, KeyTrie, prefix } from "./keymap";
+import { anyKey, catchAll, command, KeyTrie, prefix } from "./keymap";
 
 function keyEvent(id: string): KeyEvent {
   return { id, kind: "press", raw: id };
@@ -74,5 +74,69 @@ describe("KeyTrie", () => {
 
     trie.handleKey(keyEvent("x")); // unknown key with no chord held: no callback
     expect(changes).toEqual(["g", ""]);
+  });
+
+  test("a catch-all runs for keys with no exact binding and receives the event", () => {
+    const seen: KeyEvent[] = [];
+    const trie = new KeyTrie({
+      enter: command(() => {}),
+      [anyKey]: catchAll((key) => seen.push(key)),
+    });
+
+    trie.handleKey(keyEvent("é")); // not a KeyId: no exact binding is possible
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.id).toBe("é");
+  });
+
+  test("exact bindings take priority over the catch-all", () => {
+    let exact = 0;
+    const caught: string[] = [];
+    const trie = new KeyTrie({
+      j: command(() => exact++),
+      [anyKey]: catchAll((key) => caught.push(key.id)),
+    });
+
+    trie.handleKey(keyEvent("j"));
+    trie.handleKey(keyEvent("x"));
+
+    expect(exact).toBe(1);
+    expect(caught).toEqual(["x"]);
+  });
+
+  test("a catch-all fires while a chord is pending and drops the chord", () => {
+    const caught: string[] = [];
+    const changes: string[] = [];
+    const trie = new KeyTrie(
+      {
+        g: prefix({
+          g: command(() => {}),
+          [anyKey]: catchAll((key) => caught.push(key.id)),
+        }),
+      },
+      () => changes.push(trie.pending),
+    );
+
+    trie.handleKey(keyEvent("g"));
+    expect(trie.pending).toBe("g");
+
+    trie.handleKey(keyEvent("x"));
+    expect(caught).toEqual(["x"]);
+    expect(trie.pending).toBe("");
+    expect(changes).toEqual(["g", ""]);
+  });
+
+  test("a root catch-all does not fire for a miss inside a chord", () => {
+    const caught: string[] = [];
+    const trie = new KeyTrie({
+      g: prefix({ g: command(() => {}) }),
+      [anyKey]: catchAll((key) => caught.push(key.id)),
+    });
+
+    trie.handleKey(keyEvent("g"));
+    trie.handleKey(keyEvent("x"));
+
+    expect(caught).toEqual([]);
+    expect(trie.pending).toBe("");
   });
 });

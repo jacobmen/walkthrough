@@ -92,6 +92,14 @@ export class WalkthroughViewer implements ExtensionRows {
   #lastViewportRows = 20;
   readonly #bindings: BindingSpec[];
   readonly #keys: KeyTrie;
+  readonly #confirmKeys = new KeyTrie({
+    y: command(() => {
+      clearComments(this.#files);
+      this.#done(null);
+    }),
+    n: command(() => this.#cancelQuit()),
+    escape: command(() => this.#cancelQuit()),
+  });
   #help: HelpOverlay | null = null;
 
   constructor(
@@ -263,13 +271,7 @@ export class WalkthroughViewer implements ExtensionRows {
     }
 
     if (this.#confirmQuit) {
-      if (key.id === "y") {
-        clearComments(this.#files);
-        this.#done(null);
-      } else if (key.id === "n" || key.id === "escape") {
-        this.#confirmQuit = false;
-        this.#ui.requestRender();
-      }
+      this.#confirmKeys.handleKey(key);
       return;
     }
 
@@ -279,6 +281,11 @@ export class WalkthroughViewer implements ExtensionRows {
     }
 
     this.#keys.handleKey(key);
+  }
+
+  #cancelQuit(): void {
+    this.#confirmQuit = false;
+    this.#ui.requestRender();
   }
 
   render(width: number): readonly string[] {

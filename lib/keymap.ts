@@ -1,17 +1,25 @@
 import type { KeyId } from "@oh-my-pi/pi-coding-agent";
 import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
 
+export const anyKey: unique symbol = Symbol("anyKey");
+
 export type KeyCommand = { kind: "command"; run: () => void };
 export type KeyPrefix = { kind: "prefix"; children: Keymap };
-export type KeyBinding = KeyCommand | KeyPrefix;
-export type Keymap = { [K in KeyId]?: KeyBinding };
+export type KeyCatchAll = { kind: "catch-all"; run: (key: KeyEvent) => void };
+export type Keymap = { [K in KeyId]?: KeyCommand | KeyPrefix } & {
+  [anyKey]?: KeyCatchAll;
+};
 
-export function command(run: () => void): KeyBinding {
+export function command(run: () => void): KeyCommand {
   return { kind: "command", run };
 }
 
-export function prefix(children: Keymap): KeyBinding {
+export function prefix(children: Keymap): KeyPrefix {
   return { kind: "prefix", children };
+}
+
+export function catchAll(run: (key: KeyEvent) => void): KeyCatchAll {
+  return { kind: "catch-all", run };
 }
 
 /**
@@ -36,7 +44,9 @@ export class KeyTrie {
     const hadPending = this.#pending !== null;
     const match = this.#match(key.id);
     if (match === undefined) {
+      const fallback = (this.#pending?.keymap ?? this.#root)[anyKey];
       this.#reset();
+      if (fallback !== undefined) fallback.run(key);
       if (hadPending) this.#onPendingChange?.();
       return;
     }
@@ -59,7 +69,7 @@ export class KeyTrie {
     this.#pending = null;
   }
 
-  #match(id: string): { key: KeyId; node: KeyBinding } | undefined {
+  #match(id: string): { key: KeyId; node: KeyCommand | KeyPrefix } | undefined {
     const keymap = this.#pending?.keymap ?? this.#root;
     for (const key of Object.keys(keymap) as KeyId[]) {
       const node = keymap[key];
