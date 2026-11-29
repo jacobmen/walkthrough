@@ -1,5 +1,6 @@
 import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
 import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
+import { wordStartBefore } from "@oh-my-pi/pi-tui/term/widgets/editor";
 import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import { anyKey, catchAll, command, KeyTrie } from "./keymap";
@@ -62,6 +63,15 @@ export class AnnotatePopup {
         this.#value.slice(0, this.#cursor) +
         this.#value.slice(this.#cursor + 1);
     }),
+    "ctrl+u": command(() => {
+      this.#value = this.#value.slice(this.#cursor);
+      this.#cursor = 0;
+    }),
+    "ctrl+w": command(() => {
+      const at = wordStartBefore(this.#value, this.#cursor);
+      this.#value = this.#value.slice(0, at) + this.#value.slice(this.#cursor);
+      this.#cursor = at;
+    }),
     left: command(() => {
       if (this.#cursor > 0) this.#cursor--;
     }),
@@ -72,6 +82,12 @@ export class AnnotatePopup {
       this.#cursor = 0;
     }),
     end: command(() => {
+      this.#cursor = this.#value.length;
+    }),
+    "ctrl+a": command(() => {
+      this.#cursor = 0;
+    }),
+    "ctrl+e": command(() => {
       this.#cursor = this.#value.length;
     }),
     [anyKey]: catchAll((key) => {

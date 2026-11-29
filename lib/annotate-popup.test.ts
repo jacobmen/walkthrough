@@ -156,6 +156,108 @@ describe("AnnotatePopup editing", () => {
 
     expect(submitted()).toBe(" ");
   });
+
+  test("ctrl+w deletes the last word before the cursor", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("one two three");
+    box.handleKey(key("ctrl+w"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("one two ");
+  });
+
+  test("ctrl+w consumes trailing whitespace with the word", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("one two ");
+    box.handleKey(key("ctrl+w"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("one ");
+  });
+
+  test("ctrl+w stops at punctuation delimiters", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("foo.bar");
+    box.handleKey(key("ctrl+w"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("foo.");
+  });
+
+  test("ctrl+w with only whitespace before the cursor empties the value", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("   ");
+    box.handleKey(key("ctrl+w"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("");
+  });
+
+  test("ctrl+w at the start of the value is a no-op", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("abc");
+    box.handleKey(key("home"));
+    box.handleKey(key("ctrl+w"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("abc");
+  });
+
+  test("ctrl+w mid-value kills the partial word before the cursor", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("one two");
+    box.handleKey(key("left"));
+    box.handleKey(key("left"));
+    box.handleKey(key("ctrl+w"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("one wo");
+  });
+
+  test("ctrl+u deletes everything before the cursor and moves the cursor to 0", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("abcdef");
+    box.handleKey(key("left"));
+    box.handleKey(key("left"));
+    box.handleKey(key("left"));
+    box.handleKey(key("ctrl+u"));
+    box.handleKey(key("x", "x"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("xdef");
+  });
+
+  test("ctrl+a jumps to the beginning", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("abc");
+    box.handleKey(key("left"));
+    box.handleKey(key("left"));
+    box.handleKey(key("ctrl+a"));
+    box.handleKey(key("x", "x"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("xabc");
+  });
+
+  test("ctrl+e jumps to the end", () => {
+    const { box, submitted } = popup();
+
+    box.setValue("abc");
+    box.handleKey(key("home"));
+    box.handleKey(key("ctrl+e"));
+    box.handleKey(key("d", "d"));
+    box.handleKey(key("enter"));
+
+    expect(submitted()).toBe("abcd");
+  });
 });
 
 describe("AnnotatePopup layout", () => {
