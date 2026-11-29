@@ -785,6 +785,79 @@ describe("render shape", () => {
     expect(out[1]).toContain("[1/1] big.ts (modified)");
     expect(out.some((line) => line.includes("line0"))).toBe(false);
   });
+
+  test("annotation renders in the marker column directly below its line", () => {
+    const v = makeViewer();
+    annotate(v.viewer, "c1");
+
+    const out = v.viewer.render(80);
+
+    expect(out[3]).toContain("+alpha");
+    expect(out[4]).toBe("   ● c1");
+    expect(out[5]).toContain("beta");
+  });
+
+  test("two annotations each render below their own line, in order", () => {
+    const v = makeViewer();
+    annotate(v.viewer, "first");
+    v.viewer.handleInput("j");
+    annotate(v.viewer, "second");
+
+    const out = v.viewer.render(80);
+
+    expect(out[3]).toContain("alpha");
+    expect(out[4]).toBe("   ● first");
+    expect(out[5]).toContain("beta");
+    expect(out[6]).toBe("   ● second");
+    expect(out[7]).toBe(""); // a.ts ends after its second annotation; gamma is in b.ts
+  });
+
+  test("deleting the comment removes its annotation row", () => {
+    const v = makeViewer();
+    annotate(v.viewer, "c1");
+
+    v.viewer.handleInput("a");
+    for (let i = 0; i < 10; i++) v.viewer.handleInput("\x7f");
+    v.viewer.handleInput("\r");
+
+    const out = v.viewer.render(80);
+    expect(v.lines[0]!.comment).toBeUndefined();
+    expect(out.some((line) => line.includes("c1"))).toBe(false);
+    expect(out[4]).toContain("beta");
+  });
+
+  test("discarding all comments removes every annotation row", () => {
+    const v = makeViewer();
+    annotate(v.viewer, "c1");
+
+    v.viewer.handleInput("q");
+    v.viewer.handleInput("y");
+
+    const out = v.viewer.render(80);
+    expect(countComments(v.files)).toBe(0);
+    expect(out.some((line) => line.includes("c1"))).toBe(false);
+    expect(out.some((line) => line.includes("●"))).toBe(false);
+  });
+
+  test("long annotation truncates to the viewport width", () => {
+    const v = makeViewer();
+    annotate(v.viewer, "x".repeat(90));
+
+    const out = v.viewer.render(80);
+
+    expect(visibleWidth(out[4]!)).toBeLessThanOrEqual(80);
+    expect(out[4]).toContain("●");
+  });
+
+  test("annotation rows are skipped by the cursor", () => {
+    const v = makeViewer();
+    annotate(v.viewer, "first");
+    v.viewer.handleInput("j");
+    annotate(v.viewer, "second");
+
+    expect(v.lines[0]!.comment).toBe("first");
+    expect(v.lines[1]!.comment).toBe("second");
+  });
 });
 
 describe("integration with buildPrompt", () => {

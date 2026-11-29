@@ -3,7 +3,8 @@ import type { DiffFile, DiffLine } from "./diff";
 export type Row =
   | { kind: "placeholder" }
   | { kind: "hunkHeader"; header: string }
-  | { kind: "diffLine"; line: DiffLine };
+  | { kind: "diffLine"; line: DiffLine }
+  | { kind: "annotation"; text: string };
 
 /** Cursor-navigable row: its position in `rows` plus the diffLine row itself. */
 export type CursorRow = {
@@ -23,6 +24,9 @@ export function buildRows(file: DiffFile): {
       rows.push({ kind: "hunkHeader", header: hunk.header });
       for (const line of hunk.lines) {
         rows.push({ kind: "diffLine", line });
+        if (line.comment !== undefined) {
+          rows.push({ kind: "annotation", text: line.comment });
+        }
       }
     }
   }

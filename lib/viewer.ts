@@ -31,6 +31,8 @@ import {
   scrollIntoView,
 } from "./review-model";
 
+const ANNOTATION_MARKER = "●";
+
 export type NonEmpty<T> = [T, ...T[]];
 
 export function nonEmpty<T>(items: readonly T[]): items is NonEmpty<T> {
@@ -96,6 +98,7 @@ export class WalkthroughViewer implements ExtensionRows {
   readonly #confirmKeys = new KeyTrie({
     y: command(() => {
       clearComments(this.#files);
+      this.#rebuildRows();
       this.#done(null);
     }),
     n: command(() => this.#cancelQuit()),
@@ -392,12 +395,20 @@ export class WalkthroughViewer implements ExtensionRows {
       text = theme.fg("muted", "binary file — not displayed");
     } else if (row.kind === "hunkHeader") {
       text = theme.fg("dim", row.header);
+    } else if (row.kind === "annotation") {
+      const gutter = " ".repeat(maxOld + 1 + maxNew);
+      const marked = theme.fg("accent", ANNOTATION_MARKER);
+      const comment = theme.fg("accent", singleLine(row.text));
+      text = `${gutter} ${marked} ${comment}`;
     } else {
       const line = row.line;
       const oldNo = line.kind === "add" ? "" : String(line.oldLine);
       const newNo = line.kind === "del" ? "" : String(line.newLine);
       const gutter = oldNo.padStart(maxOld) + " " + newNo.padStart(maxNew);
-      const marker = line.comment !== undefined ? theme.fg("accent", "●") : " ";
+      const marker =
+        line.comment !== undefined
+          ? theme.fg("accent", ANNOTATION_MARKER)
+          : " ";
       const prefix =
         line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
       const content = singleLine(line.content);
@@ -439,6 +450,12 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#ui.requestRender();
   }
 
+  #rebuildRows(): void {
+    for (const entry of this.#entries) {
+      Object.assign(entry, buildRows(entry.file));
+    }
+  }
+
   #startAnnotate(): void {
     const entry = this.#current.cursorRows[this.#current.cursor];
     if (entry === undefined) return;
@@ -451,6 +468,7 @@ export class WalkthroughViewer implements ExtensionRows {
       {
         onSubmit: (value: string) => {
           applyComment(line, value);
+          this.#rebuildRows();
           this.#annotating = null;
           this.#ui.requestRender();
         },

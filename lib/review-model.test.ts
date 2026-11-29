@@ -63,6 +63,36 @@ describe("buildRows", () => {
       { rowIndex: 1, row: { kind: "diffLine", line: l1 } },
     ]);
   });
+
+  test("no comments → no annotation rows", () => {
+    const file = textFile("f.ts", [
+      { header: "@@", lines: [add("alpha", 1), add("beta", 2)] },
+    ]);
+
+    const { rows } = buildRows(file);
+
+    expect(rows.some((row) => row.kind === "annotation")).toBe(false);
+  });
+
+  test("commented line → annotation row directly below it, skipped by cursor", () => {
+    const l1 = add("alpha", 1);
+    const l2 = add("beta", 2);
+    applyComment(l1, "c1");
+    const file = textFile("f.ts", [{ header: "@@", lines: [l1, l2] }]);
+
+    const { rows, cursorRows } = buildRows(file);
+
+    expect(rows).toEqual([
+      { kind: "hunkHeader", header: "@@" },
+      { kind: "diffLine", line: l1 },
+      { kind: "annotation", text: "c1" },
+      { kind: "diffLine", line: l2 },
+    ]);
+    expect(cursorRows).toEqual([
+      { rowIndex: 1, row: { kind: "diffLine", line: l1 } },
+      { rowIndex: 3, row: { kind: "diffLine", line: l2 } },
+    ]);
+  });
 });
 
 describe("moveCursor", () => {
