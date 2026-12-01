@@ -19,6 +19,7 @@ import { type DiffFile, diffLineNumber } from "./diff";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import { command, type Keymap, KeyTrie, prefix } from "./keymap";
 import { fillBackground } from "./paint";
+import { QuitOverlay } from "./quit-overlay";
 import {
   applyComment,
   buildRows,
@@ -91,19 +92,10 @@ export class WalkthroughViewer implements ExtensionRows {
   readonly #files: DiffFile[];
   #entries: NonEmpty<Entry>;
   #annotating: AnnotatePopup | null = null;
-  #confirmQuit = false;
   #lastViewportRows = 20;
   readonly #bindings: BindingSpec[];
   readonly #keys: KeyTrie;
-  readonly #confirmKeys = new KeyTrie({
-    y: command(() => {
-      clearComments(this.#files);
-      this.#rebuildRows();
-      this.#done(null);
-    }),
-    n: command(() => this.#cancelQuit()),
-    escape: command(() => this.#cancelQuit()),
-  });
+  readonly #quitOverlay: QuitOverlay;
   #help: HelpOverlay | null = null;
 
   constructor(
@@ -116,6 +108,14 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#theme = theme;
     this.#done = done;
     this.#files = files;
+    this.#quitOverlay = new QuitOverlay(theme, {
+      onConfirm: () => {
+        clearComments(this.#files);
+        this.#rebuildRows();
+        this.#done(null);
+      },
+      onCancel: () => this.#ui.requestRender(),
+    });
 
     const [first, ...rest] = files;
     this.#entries = [
@@ -271,8 +271,8 @@ export class WalkthroughViewer implements ExtensionRows {
       return;
     }
 
-    if (this.#confirmQuit) {
-      this.#confirmKeys.handleKey(key);
+    if (this.#quitOverlay.active) {
+      this.#quitOverlay.handleKey(key);
       return;
     }
 
@@ -282,11 +282,6 @@ export class WalkthroughViewer implements ExtensionRows {
     }
 
     this.#keys.handleKey(key);
-  }
-
-  #cancelQuit(): void {
-    this.#confirmQuit = false;
-    this.#ui.requestRender();
   }
 
   render(width: number): readonly string[] {
@@ -339,6 +334,18 @@ export class WalkthroughViewer implements ExtensionRows {
       }
     }
 
+    if (this.#quitOverlay.active) {
+      const box = this.#quitOverlay.render(width, commentCount);
+      const boxWidth = visibleWidth(box[0] ?? "");
+      const start = Math.max(0, Math.floor((rows.length - box.length) / 2));
+      const indent = Math.max(0, Math.floor((width - boxWidth) / 2));
+      for (const [offset, boxRow] of box.entries()) {
+        const at = start + offset;
+        if (at >= rows.length) break;
+        rows[at] = overlayRow(rows[at] ?? "", boxRow, indent, width);
+      }
+    }
+
     if (this.#annotating) {
       const box = this.#annotating.render(width);
       const boxWidth = visibleWidth(box[0] ?? "");
@@ -358,9 +365,8 @@ export class WalkthroughViewer implements ExtensionRows {
     const theme = this.#theme;
     const title = `${theme.fg("dim", "walkthrough · unstaged changes · ")}${theme.fg("accent", `${commentCount} comments`)}`;
 
-    const right = this.#confirmQuit
-      ? theme.fg("warning", `Discard ${commentCount} comments? y/n`)
-      : this.#keys.pending !== ""
+    const right =
+      this.#keys.pending !== ""
         ? theme.fg("accent", theme.bold(this.#keys.pending))
         : theme.fg("dim", "? for help");
 
@@ -485,7 +491,7 @@ export class WalkthroughViewer implements ExtensionRows {
 
   #quit(): void {
     if (countComments(this.#files) > 0) {
-      this.#confirmQuit = true;
+      this.#quitOverlay.open();
       this.#ui.requestRender();
     } else {
       this.#done(null);

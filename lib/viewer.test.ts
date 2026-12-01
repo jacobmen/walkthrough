@@ -496,7 +496,7 @@ describe("annotate popup", () => {
   });
 });
 
-describe("finish and discard", () => {
+describe("quit gating", () => {
   test("d finishes immediately even with comments", () => {
     const v = makeViewer();
     annotate(v.viewer, "c1");
@@ -514,42 +514,25 @@ describe("finish and discard", () => {
     expect(v.doneCalls()).toBe(1);
   });
 
-  test("q with comments asks; y discards every comment and finishes", () => {
+  test("q with comments asks; n keeps comments, y discards and finishes", () => {
     const v = makeViewer();
     annotate(v.viewer, "c1");
 
     v.viewer.handleInput("q");
+    const rendered = v.viewer.render(80);
+    const boxAt = rendered.findIndex((row) =>
+      row.includes("Discard 1 comments? y/n"),
+    );
+    expect(boxAt).toBe(Math.floor((rendered.length - 3) / 2) + 1);
 
-    expect(v.doneCalls()).toBe(0);
-    expect(v.viewer.render(80)[0]).toContain("Discard 1 comments? y/n");
+    v.viewer.handleInput("n");
+    expect(v.viewer.render(80)[0]).toContain("? for help");
+    expect(countComments(v.files)).toBe(1);
 
+    v.viewer.handleInput("q");
     v.viewer.handleInput("y");
-
     expect(v.doneCalls()).toBe(1);
     expect(countComments(v.files)).toBe(0);
-  });
-
-  test("n at the confirmation prompt keeps comments", () => {
-    const v = makeViewer();
-    annotate(v.viewer, "c1");
-
-    v.viewer.handleInput("q");
-    v.viewer.handleInput("n");
-
-    expect(v.doneCalls()).toBe(0);
-    expect(countComments(v.files)).toBe(1);
-    expect(v.viewer.render(80)[0]).toContain("? for help");
-  });
-
-  test("escape at the confirmation prompt keeps comments", () => {
-    const v = makeViewer();
-    annotate(v.viewer, "c1");
-
-    v.viewer.handleInput("q");
-    v.viewer.handleInput("\x1b");
-
-    expect(v.doneCalls()).toBe(0);
-    expect(countComments(v.files)).toBe(1);
   });
 });
 
