@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
+import { type AskModel } from "./lib/asker";
 import { captureDiff, type DiffFile } from "./lib/diff";
-import { buildPrompt } from "./lib/prompt";
+import { buildAnnotationsPrompt } from "./lib/prompt";
 import { nonEmpty, WalkthroughViewer } from "./lib/viewer";
 
 export default function walkthrough(pi: ExtensionAPI) {
@@ -29,13 +30,29 @@ export default function walkthrough(pi: ExtensionAPI) {
         return;
       }
 
+      const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
+        const run = ctx.runEphemeralTurn;
+        if (!run) {
+          return Promise.reject(
+            new Error("one-off questions are not supported in this host"),
+          );
+        }
+        return run({
+          promptText: prompt,
+          signal,
+          onTextDelta,
+          purpose: "walkthrough",
+          replyMaxBytes: Infinity,
+        }).then((result) => result.replyText);
+      };
+
       await ctx.ui.custom(
         (tui, theme, _keybindings, done) =>
-          new WalkthroughViewer(files, tui, theme, done),
+          new WalkthroughViewer(files, tui, theme, done, ask),
         { overlay: true },
       );
 
-      const prompt = buildPrompt(files);
+      const prompt = buildAnnotationsPrompt(files);
       if (prompt) {
         ctx.ui.setEditorText(prompt);
       } else {

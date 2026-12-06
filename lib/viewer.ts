@@ -12,9 +12,10 @@ import {
   sliceColumns,
   truncate,
   visibleWidth,
+  wrapBeside,
 } from "@oh-my-pi/pi-tui/text/width";
 
-import { AnnotatePopup } from "./annotate-popup";
+import { Asker, type AskModel } from "./asker";
 import { type DiffFile, diffLineNumber } from "./diff";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import { command, type Keymap, KeyTrie, prefix } from "./keymap";
@@ -31,6 +32,7 @@ import {
   type Row,
   scrollIntoView,
 } from "./review-model";
+import { TextInputPopup } from "./text-input-popup";
 
 const ANNOTATION_MARKER = "●";
 
@@ -91,8 +93,9 @@ export class WalkthroughViewer implements ExtensionRows {
   readonly #done: (result: null) => void;
   readonly #files: DiffFile[];
   #entries: NonEmpty<Entry>;
-  #annotating: AnnotatePopup | null = null;
+  #popup: TextInputPopup | null = null;
   #lastViewportRows = 20;
+  readonly #asker: Asker;
   readonly #bindings: BindingSpec[];
   readonly #keys: KeyTrie;
   readonly #quitOverlay: QuitOverlay;
@@ -103,16 +106,24 @@ export class WalkthroughViewer implements ExtensionRows {
     ui: ExtensionUiHost,
     theme: ExtensionTheme,
     done: (result: null) => void,
+    ask: AskModel,
   ) {
     this.#ui = ui;
     this.#theme = theme;
     this.#done = done;
     this.#files = files;
+    this.#asker = new Asker(ask, {
+      onStateChange: () => {
+        this.#rebuildRows();
+        this.#ui.requestRender();
+      },
+      onDelta: () => this.#ui.requestRender(),
+    });
     this.#quitOverlay = new QuitOverlay(theme, {
       onConfirm: () => {
         clearComments(this.#files);
         this.#rebuildRows();
-        this.#done(null);
+        this.#finish();
       },
       onCancel: () => this.#ui.requestRender(),
     });
@@ -215,10 +226,16 @@ export class WalkthroughViewer implements ExtensionRows {
         run: () => this.#startAnnotate(),
       },
       {
+        key: "e",
+        label: "e",
+        description: "ask about the cursor line",
+        run: () => this.#startAsk(),
+      },
+      {
         key: "d",
         label: "d",
         description: "finish and collect comments",
-        run: () => this.#done(null),
+        run: () => this.#finish(),
       },
       {
         key: "q",
@@ -258,15 +275,15 @@ export class WalkthroughViewer implements ExtensionRows {
   #onInputEvent(event: InputEvent): void {
     if (event.type === "key") {
       this.#handleKey(event.key);
-    } else if (event.type === "paste" && this.#annotating) {
-      this.#annotating.insertText(event.paste.text);
+    } else if (event.type === "paste" && this.#popup) {
+      this.#popup.insertText(event.paste.text);
       this.#ui.requestRender();
     }
   }
 
   #handleKey(key: KeyEvent): void {
-    if (this.#annotating) {
-      this.#annotating.handleKey(key);
+    if (this.#popup) {
+      this.#popup.handleKey(key);
       this.#ui.requestRender();
       return;
     }
@@ -312,7 +329,14 @@ export class WalkthroughViewer implements ExtensionRows {
     const end = Math.min(fileRows.length, entry.scrollOffset + bodyRows);
     const cursorRow = cursorEntry?.row;
     for (const row of fileRows.slice(entry.scrollOffset, end)) {
-      rows.push(this.#renderRow(row, row === cursorRow, width, maxOld, maxNew));
+      if (row.kind === "qa") {
+        const budget = Math.max(0, terminalRows - rows.length);
+        rows.push(...this.#renderQaRow(row, width, maxOld, maxNew, budget));
+      } else {
+        rows.push(
+          this.#renderRow(row, row === cursorRow, width, maxOld, maxNew),
+        );
+      }
     }
 
     // Pad the body so the overlay keeps a stable full-screen height.
@@ -346,8 +370,8 @@ export class WalkthroughViewer implements ExtensionRows {
       }
     }
 
-    if (this.#annotating) {
-      const box = this.#annotating.render(width);
+    if (this.#popup) {
+      const box = this.#popup.render(width);
       const boxWidth = visibleWidth(box[0] ?? "");
       const start = Math.max(0, Math.floor((rows.length - box.length) / 2));
       const indent = Math.max(0, Math.floor((width - boxWidth) / 2));
@@ -389,7 +413,7 @@ export class WalkthroughViewer implements ExtensionRows {
   }
 
   #renderRow(
-    row: Row,
+    row: Exclude<Row, { kind: "qa" }>,
     isCursor: boolean,
     width: number,
     maxOld: number,
@@ -437,6 +461,32 @@ export class WalkthroughViewer implements ExtensionRows {
     return lineText;
   }
 
+  #renderQaRow(
+    row: Extract<Row, { kind: "qa" }>,
+    width: number,
+    maxOld: number,
+    maxNew: number,
+    budget: number,
+  ): string[] {
+    const theme = this.#theme;
+    const qa = row.qa;
+    const tone =
+      qa.status === "asking"
+        ? "muted"
+        : qa.status === "answered"
+          ? "accent"
+          : "error";
+    const content = qa.status === "failed" ? `error: ${qa.error}` : qa.text;
+    const gutter = " ".repeat(maxOld + 1 + maxNew);
+    const wrapped = wrapBeside(
+      `${gutter} ${theme.fg(tone, "?")} `,
+      theme.fg(tone, singleLine(content)),
+      width,
+      `${gutter}   `,
+    );
+    return wrapped.slice(0, Math.max(0, budget));
+  }
+
   #moveCursor(delta: number): void {
     const entry = this.#current;
     const next = moveCursor(entry.cursor, delta, entry.cursorRows.length);
@@ -467,7 +517,7 @@ export class WalkthroughViewer implements ExtensionRows {
     if (entry === undefined) return;
     const line = entry.row.line;
 
-    const popup = new AnnotatePopup(
+    const popup = new TextInputPopup(
       this.#theme,
       `annotate L${diffLineNumber(line)}`,
       line.comment ?? "",
@@ -475,18 +525,53 @@ export class WalkthroughViewer implements ExtensionRows {
         onSubmit: (value: string) => {
           applyComment(line, value);
           this.#rebuildRows();
-          this.#annotating = null;
+          this.#popup = null;
           this.#ui.requestRender();
         },
         onCancel: () => {
-          this.#annotating = null;
+          this.#popup = null;
           this.#ui.requestRender();
         },
       },
     );
 
-    this.#annotating = popup;
+    this.#popup = popup;
     this.#ui.requestRender();
+  }
+
+  #startAsk(): void {
+    const entry = this.#current.cursorRows[this.#current.cursor];
+    if (entry === undefined) return;
+    const line = entry.row.line;
+
+    const popup = new TextInputPopup(
+      this.#theme,
+      `ask L${diffLineNumber(line)}`,
+      line.qa?.question ?? "",
+      {
+        onSubmit: (value: string) => {
+          this.#popup = null;
+          const question = value.trim();
+          if (question) {
+            this.#asker.ask(this.#current.file.path, line, question);
+          } else {
+            this.#ui.requestRender();
+          }
+        },
+        onCancel: () => {
+          this.#popup = null;
+          this.#ui.requestRender();
+        },
+      },
+    );
+
+    this.#popup = popup;
+    this.#ui.requestRender();
+  }
+
+  #finish(): void {
+    this.#asker.abortPending();
+    this.#done(null);
   }
 
   #quit(): void {
@@ -494,7 +579,7 @@ export class WalkthroughViewer implements ExtensionRows {
       this.#quitOverlay.open();
       this.#ui.requestRender();
     } else {
-      this.#done(null);
+      this.#finish();
     }
   }
 

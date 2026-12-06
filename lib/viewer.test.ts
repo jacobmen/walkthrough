@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
+import { type AskModel } from "./asker";
 import type { DiffFile } from "./diff";
-import { buildPrompt } from "./prompt";
+import { buildAnnotationsPrompt } from "./prompt";
 import { countComments } from "./review-model";
 import {
   add,
@@ -14,8 +15,22 @@ import {
 } from "./test-fixtures";
 import { type NonEmpty, WalkthroughViewer } from "./viewer";
 
+/** Ask stub for tests that never press `e`; the viewer swallows the rejection. */
+function rejectAsk(): AskModel {
+  return () => Promise.reject(new Error("ask not expected in this test"));
+}
+
+/**
+ * Drains microtasks until the ask chain reaches the checked state; the ask
+ * chain is pure promise work, so no wall-clock waiting is involved.
+ */
+async function drainUntil(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 1000 && !check(); i++) await Promise.resolve();
+  expect(check()).toBe(true);
+}
+
 /** Two text files of two `add` lines each. Cursor rows: alpha, beta, gamma, delta. */
-function makeViewer() {
+function makeViewer(ask: AskModel = rejectAsk()) {
   const lines = [
     add("alpha", 1),
     add("beta", 2),
@@ -30,9 +45,15 @@ function makeViewer() {
   const { ui, renderCount } = fakeUi(40);
   let doneCalls = 0;
 
-  const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {
-    doneCalls++;
-  });
+  const viewer = new WalkthroughViewer(
+    files,
+    ui,
+    identityTheme(),
+    () => {
+      doneCalls++;
+    },
+    ask,
+  );
 
   return {
     viewer,
@@ -171,7 +192,13 @@ describe("file switch", () => {
       textFile("only.ts", [{ header: "@@", lines }]),
     ];
     const { ui, renderCount } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80);
     viewer.handleInput("j"); // move within the single file
@@ -219,7 +246,13 @@ describe("cursor position restore across file switches", () => {
       textFile("c.ts", [{ header: "@@ -1,2 +1,2 @@", lines: lines.slice(4) }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.handleInput("j"); // a.ts: beta
     viewer.handleInput("n"); // b.ts: gamma (first visit)
@@ -241,7 +274,13 @@ describe("cursor position restore across file switches", () => {
       textFile("small.ts", [{ header: "@@", lines: [add("small", 1)] }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80); // bodyRows = 37
     for (let i = 0; i < 40; i++) viewer.handleInput("j"); // cursor to row 40
@@ -267,7 +306,13 @@ describe("cursor position restore across file switches", () => {
       binaryFile("logo.png"),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80);
     viewer.handleInput("j"); // a.ts: beta
@@ -291,7 +336,13 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui, renderCount } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80); // viewportRows = 38 → bodyRows = 37
     const before = renderCount();
@@ -311,7 +362,13 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80);
     viewer.handleInput("\x06");
@@ -329,9 +386,15 @@ describe("page keys", () => {
     ];
     const { ui, renderCount } = fakeUi(40);
     let doneCalls = 0;
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {
-      doneCalls++;
-    });
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {
+        doneCalls++;
+      },
+      rejectAsk(),
+    );
 
     viewer.render(80); // viewportRows = 38 → bodyRows = 37, half = 18
     const before = renderCount();
@@ -352,7 +415,13 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80);
     viewer.handleInput("\x04");
@@ -371,7 +440,13 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80);
     viewer.handleInput("\x04");
@@ -390,7 +465,13 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80);
     viewer.handleInput("\x04");
@@ -458,7 +539,13 @@ describe("annotate popup", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    return new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    return new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
   }
 
   test("box renders centered with a one-cell margin", () => {
@@ -493,6 +580,181 @@ describe("annotate popup", () => {
     const content = boxRows[1]!;
     expect(content).toContain("xxxxxxxxxx");
     expect(content).not.toContain("abcdefghij");
+  });
+});
+
+describe("ask the model", () => {
+  type AskCall = {
+    prompt: string;
+    signal: AbortSignal;
+    deltas: (text: string) => void;
+    resolve: (reply: string) => void;
+    reject: (error: Error) => void;
+  };
+
+  /** Fake ask model: queued calls the test drives by hand. */
+  function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
+    const calls: AskCall[] = [];
+    const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
+      const { promise, resolve, reject } = Promise.withResolvers<string>();
+      calls.push({ prompt, signal, deltas: onTextDelta, resolve, reject });
+      return promise;
+    };
+    return { ask, calls };
+  }
+
+  function askLine(viewer: WalkthroughViewer, question: string): void {
+    viewer.handleInput("e");
+    for (const ch of question) viewer.handleInput(ch);
+    viewer.handleInput("\r");
+  }
+
+  test("e opens the popup; submit closes it and queues the ask with the exact prompt", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+
+    v.viewer.handleInput("e");
+    expect(v.viewer.render(80).some((row) => row.includes("ask L1"))).toBe(
+      true,
+    );
+
+    for (const ch of "what does this do?") v.viewer.handleInput(ch);
+    v.viewer.handleInput("\r");
+    await drainUntil(() => calls.length === 1);
+    expect(calls[0]!.prompt).toBe(
+      "Answer this question succinctly and to the point about the tagged line of code.\n\na.ts:\n- Line 1: +alpha\n  Question: what does this do?\n",
+    );
+
+    const out = v.viewer.render(80);
+    expect(out.some((row) => row.includes("ask L1"))).toBe(false);
+    expect(out[4]!.trimEnd()).toBe("   ?"); // pending row directly below alpha
+  });
+
+  test("empty or whitespace question closes the popup without asking", () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+
+    v.viewer.handleInput("e");
+    v.viewer.handleInput("\r");
+    expect(calls.length).toBe(0);
+    expect(v.viewer.render(80).some((row) => row.includes("ask L1"))).toBe(
+      false,
+    );
+
+    v.viewer.handleInput("e");
+    for (const ch of "   ") v.viewer.handleInput(ch);
+    v.viewer.handleInput("\r");
+    expect(calls.length).toBe(0);
+  });
+
+  test("deltas stream live; the reply lands as an answered row under the line", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    calls[0]!.deltas("partial ");
+    expect(v.viewer.render(80).some((row) => row.includes("partial"))).toBe(
+      true,
+    );
+
+    calls[0]!.deltas("answer");
+    expect(
+      v.viewer.render(80).some((row) => row.includes("partial answer")),
+    ).toBe(true);
+
+    const before = v.renderCount();
+    calls[0]!.resolve("partial answer");
+    await drainUntil(() => v.renderCount() > before);
+
+    const out = v.viewer.render(80);
+    const lineAt = out.findIndex((row) => row.includes("alpha"));
+    const qaAt = out.findIndex((row) => row.includes("partial answer"));
+    expect(qaAt).toBe(lineAt + 1);
+    expect(out[qaAt]!.trimStart().startsWith("?")).toBe(true);
+  });
+
+  test("rejection lands as a failed row with the error message", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    const before = v.renderCount();
+    calls[0]!.reject(new Error("boom"));
+    await drainUntil(() => v.renderCount() > before);
+
+    expect(v.viewer.render(80).some((row) => row.includes("error: boom"))).toBe(
+      true,
+    );
+  });
+
+  test("re-asking replaces the state; stale events from the first ask are ignored", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "first?");
+    await drainUntil(() => calls.length === 1);
+
+    // Re-ask the same line; the popup prefills with the first question.
+    v.viewer.handleInput("e");
+    for (let i = 0; i < 10; i++) v.viewer.handleInput("\x7f");
+    for (const ch of "second?") v.viewer.handleInput(ch);
+    v.viewer.handleInput("\r");
+
+    // The chain serializes: the second call waits for the first to settle.
+    expect(calls.length).toBe(1);
+
+    calls[0]!.deltas("stale");
+    expect(v.viewer.render(80).some((row) => row.includes("stale"))).toBe(
+      false,
+    );
+
+    calls[0]!.resolve("stale answer");
+    await drainUntil(() => calls.length === 2);
+
+    expect(calls[1]!.prompt).toContain("Question: second?");
+
+    calls[1]!.deltas("fresh");
+    expect(v.viewer.render(80).some((row) => row.includes("fresh"))).toBe(true);
+
+    calls[1]!.resolve("second answer");
+    await drainUntil(() =>
+      v.viewer.render(80).some((row) => row.includes("second answer")),
+    );
+
+    const out = v.viewer.render(80);
+    expect(out.some((row) => row.includes("second answer"))).toBe(true);
+    expect(out.some((row) => row.includes("stale"))).toBe(false);
+  });
+
+  test("the second ask starts only after the first settles", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "q1");
+    await drainUntil(() => calls.length === 1);
+
+    v.viewer.handleInput("j"); // beta
+    askLine(v.viewer, "q2");
+
+    expect(calls.length).toBe(1);
+
+    calls[0]!.resolve("a1");
+    await drainUntil(() => calls.length === 2);
+
+    expect(calls[1]!.prompt).toContain("- Line 2: +beta");
+    expect(calls[1]!.prompt).toContain("Question: q2");
+  });
+
+  test("d while pending finishes the viewer and aborts the in-flight ask", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    v.viewer.handleInput("d");
+
+    expect(v.doneCalls()).toBe(1);
+    expect(calls[0]!.signal.aborted).toBe(true);
   });
 });
 
@@ -632,7 +894,13 @@ describe("gg and G jumps", () => {
       binaryFile("logo.png"),
     ];
     const { ui, renderCount } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.handleInput("n");
     const before = renderCount();
@@ -735,7 +1003,13 @@ describe("render shape", () => {
       binaryFile("logo.png"),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     const first = viewer.render(80);
     expect(first[1]).toContain("[1/2] a.ts (modified)");
@@ -759,7 +1033,13 @@ describe("render shape", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.render(80);
     for (let i = 0; i < 3; i++) viewer.handleInput("\x04"); // clamp to last line
@@ -843,12 +1123,12 @@ describe("render shape", () => {
   });
 });
 
-describe("integration with buildPrompt", () => {
-  test("comments annotated through the viewer flow into buildPrompt", () => {
+describe("integration with buildAnnotationsPrompt", () => {
+  test("comments annotated through the viewer flow into buildAnnotationsPrompt", () => {
     const v = makeViewer();
     annotate(v.viewer, "fix alpha");
 
-    const prompt = buildPrompt(v.files);
+    const prompt = buildAnnotationsPrompt(v.files);
 
     expect(prompt).toContain("a.ts");
     expect(prompt).toContain("fix alpha");
@@ -888,7 +1168,13 @@ describe("help overlay", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(files, ui, identityTheme(), () => {});
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+    );
 
     viewer.handleInput("?");
     const covered = viewer

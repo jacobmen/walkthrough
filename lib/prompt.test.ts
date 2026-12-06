@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { buildPrompt } from "./prompt";
+import { buildAnnotationsPrompt, buildQuestionPrompt } from "./prompt";
 import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
 
-describe("buildPrompt", () => {
+describe("buildAnnotationsPrompt", () => {
   test("no files → empty string", () => {
-    expect(buildPrompt([])).toBe("");
+    expect(buildAnnotationsPrompt([])).toBe("");
   });
 
   test("files without comments → empty string", () => {
@@ -14,7 +14,7 @@ describe("buildPrompt", () => {
       binaryFile("logo.png"),
     ];
 
-    expect(buildPrompt(files)).toBe("");
+    expect(buildAnnotationsPrompt(files)).toBe("");
   });
 
   test("commented add line reports file, line number, snapshot, and comment; binary file skipped", () => {
@@ -25,7 +25,7 @@ describe("buildPrompt", () => {
       binaryFile("logo.png"),
     ];
 
-    const out = buildPrompt(files);
+    const out = buildAnnotationsPrompt(files);
 
     expect(out).toContain("diff.ts");
     expect(out).toContain("Line 3");
@@ -38,7 +38,7 @@ describe("buildPrompt", () => {
     const line = del("old text", 2);
     line.comment = "bring back";
 
-    const out = buildPrompt([
+    const out = buildAnnotationsPrompt([
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
     ]);
 
@@ -50,7 +50,7 @@ describe("buildPrompt", () => {
     const line = ctx("kept", 1, 1);
     line.comment = "note";
 
-    const out = buildPrompt([
+    const out = buildAnnotationsPrompt([
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
     ]);
 
@@ -61,7 +61,7 @@ describe("buildPrompt", () => {
     const line = add("x", 1);
     line.comment = "  padded  ";
 
-    const out = buildPrompt([
+    const out = buildAnnotationsPrompt([
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
     ]);
 
@@ -73,7 +73,9 @@ describe("buildPrompt", () => {
     line.comment = "   ";
 
     expect(
-      buildPrompt([textFile("a.ts", [{ header: "@@", lines: [line] }])]),
+      buildAnnotationsPrompt([
+        textFile("a.ts", [{ header: "@@", lines: [line] }]),
+      ]),
     ).toBe("");
   });
 
@@ -83,7 +85,7 @@ describe("buildPrompt", () => {
     l1.comment = "c1";
     l2.comment = "c2";
 
-    const out = buildPrompt([
+    const out = buildAnnotationsPrompt([
       textFile("one.ts", [{ header: "@@", lines: [l1] }]),
       textFile("two.ts", [{ header: "@@", lines: [l2] }]),
     ]);
@@ -92,5 +94,37 @@ describe("buildPrompt", () => {
     expect(out).toContain("two.ts");
     expect(out).toContain("c1");
     expect(out).toContain("c2");
+  });
+});
+
+describe("buildQuestionPrompt", () => {
+  test("context line: exact template", () => {
+    const out = buildQuestionPrompt("a.ts", ctx("kept", 1, 1), "what is this?");
+
+    expect(out).toBe(
+      [
+        "Answer this question succinctly and to the point about the tagged line of code.",
+        "",
+        "a.ts:",
+        "- Line 1: kept",
+        "  Question: what is this?",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("add line: plus-prefixed snapshot", () => {
+    const out = buildQuestionPrompt("a.ts", add("x = 1", 3), "why?");
+
+    expect(out).toContain("a.ts:");
+    expect(out).toContain("- Line 3: +x = 1");
+    expect(out).toContain("  Question: why?");
+    expect(out.endsWith("\n")).toBe(true);
+  });
+
+  test("del line: minus-prefixed snapshot marked removed", () => {
+    const out = buildQuestionPrompt("a.ts", del("gone", 2), "why?");
+
+    expect(out).toContain("- Line 2 (removed): -gone");
   });
 });

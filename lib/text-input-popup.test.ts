@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
-import { AnnotatePopup } from "./annotate-popup";
 import { identityTheme } from "./test-fixtures";
+import { TextInputPopup } from "./text-input-popup";
 
 function key(id: string, text?: string): KeyEvent {
   return text === undefined
@@ -13,13 +13,13 @@ function key(id: string, text?: string): KeyEvent {
 }
 
 function popup(initialValue = ""): {
-  box: AnnotatePopup;
+  box: TextInputPopup;
   submitted: () => string | undefined;
   cancelled: () => number;
 } {
   let submitted: string | undefined;
   let cancelled = 0;
-  const box = new AnnotatePopup(identityTheme(), "annotate L1", initialValue, {
+  const box = new TextInputPopup(identityTheme(), "annotate L1", initialValue, {
     onSubmit: (value: string) => {
       submitted = value;
     },
@@ -30,7 +30,7 @@ function popup(initialValue = ""): {
   return { box, submitted: () => submitted, cancelled: () => cancelled };
 }
 
-describe("AnnotatePopup editing", () => {
+describe("TextInputPopup editing", () => {
   test("typing inserts at the cursor", () => {
     const { box, submitted } = popup();
 
@@ -260,7 +260,7 @@ describe("AnnotatePopup editing", () => {
   });
 });
 
-describe("AnnotatePopup layout", () => {
+describe("TextInputPopup layout", () => {
   test("empty value renders a box exactly 3 rows and 80 wide in a wide terminal", () => {
     const { box } = popup();
 

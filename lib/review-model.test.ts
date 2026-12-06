@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
+import type { LineQa } from "./diff";
 import {
   applyComment,
   buildRows,
+  clearAnswers,
   clearComments,
   countComments,
   gutterWidths,
@@ -255,5 +257,68 @@ describe("scrollIntoView", () => {
 
   test("negative result clamps to 0", () => {
     expect(scrollIntoView(-3, -7, 10)).toBe(0);
+  });
+});
+
+describe("qa rows", () => {
+  test("qa row sits after the annotation row when both exist", () => {
+    const line = add("x", 1);
+    line.comment = "note";
+    const qa: LineQa = { status: "asking", question: "q", text: "" };
+    line.qa = qa;
+
+    const { rows } = buildRows(
+      textFile("a.ts", [{ header: "@@", lines: [line] }]),
+    );
+
+    expect(rows).toEqual([
+      { kind: "hunkHeader", header: "@@" },
+      { kind: "diffLine", line },
+      { kind: "annotation", text: "note" },
+      { kind: "qa", qa },
+    ]);
+  });
+
+  test("qa row without a comment sits directly below the line", () => {
+    const line = add("x", 1);
+    line.qa = { status: "answered", question: "q", text: "a" };
+
+    const { rows } = buildRows(
+      textFile("a.ts", [{ header: "@@", lines: [line] }]),
+    );
+
+    expect(rows.map((row) => row.kind)).toEqual([
+      "hunkHeader",
+      "diffLine",
+      "qa",
+    ]);
+  });
+
+  test("answers never count as comments", () => {
+    const line = add("a", 1);
+    line.qa = { status: "answered", question: "q", text: "t" };
+
+    expect(
+      countComments([textFile("a.ts", [{ header: "@@", lines: [line] }])]),
+    ).toBe(0);
+  });
+});
+
+describe("clearAnswers", () => {
+  test("deletes qa from every line and keeps comments", () => {
+    const l1 = add("a", 1);
+    l1.comment = "c1";
+    l1.qa = { status: "failed", question: "q", error: "e" };
+    const l2 = ctx("b", 1, 1);
+    l2.qa = { status: "answered", question: "q", text: "t" };
+
+    clearAnswers([
+      textFile("one.ts", [{ header: "@@", lines: [l1] }]),
+      textFile("two.ts", [{ header: "@@", lines: [l2] }]),
+    ]);
+
+    expect(l1.qa).toBeUndefined();
+    expect(l2.qa).toBeUndefined();
+    expect(l1.comment).toBe("c1");
   });
 });

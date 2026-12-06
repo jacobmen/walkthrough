@@ -1,10 +1,11 @@
-import type { DiffFile, DiffLine } from "./diff";
+import type { DiffFile, DiffLine, LineQa } from "./diff";
 
 export type Row =
   | { kind: "placeholder" }
   | { kind: "hunkHeader"; header: string }
   | { kind: "diffLine"; line: DiffLine }
-  | { kind: "annotation"; text: string };
+  | { kind: "annotation"; text: string }
+  | { kind: "qa"; qa: LineQa };
 
 /** Cursor-navigable row: its position in `rows` plus the diffLine row itself. */
 export type CursorRow = {
@@ -26,6 +27,9 @@ export function buildRows(file: DiffFile): {
         rows.push({ kind: "diffLine", line });
         if (line.comment !== undefined) {
           rows.push({ kind: "annotation", text: line.comment });
+        }
+        if (line.qa !== undefined) {
+          rows.push({ kind: "qa", qa: line.qa });
         }
       }
     }
@@ -95,6 +99,15 @@ export function clearComments(files: readonly DiffFile[]): void {
     if (file.kind !== "text") continue;
     for (const hunk of file.hunks) {
       for (const line of hunk.lines) delete line.comment;
+    }
+  }
+}
+
+export function clearAnswers(files: readonly DiffFile[]): void {
+  for (const file of files) {
+    if (file.kind !== "text") continue;
+    for (const hunk of file.hunks) {
+      for (const line of hunk.lines) delete line.qa;
     }
   }
 }

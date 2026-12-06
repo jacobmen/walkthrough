@@ -6,6 +6,11 @@ export type FileStatus = "modified" | "new" | "deleted";
 
 export type FileKind = "text" | "binary";
 
+export type LineQa =
+  | { status: "asking"; question: string; text: string }
+  | { status: "answered"; question: string; text: string }
+  | { status: "failed"; question: string; error: string };
+
 export type DiffLine =
   | {
       kind: "context";
@@ -13,9 +18,22 @@ export type DiffLine =
       oldLine: number;
       newLine: number;
       comment?: string;
+      qa?: LineQa;
     }
-  | { kind: "add"; content: string; newLine: number; comment?: string }
-  | { kind: "del"; content: string; oldLine: number; comment?: string };
+  | {
+      kind: "add";
+      content: string;
+      newLine: number;
+      comment?: string;
+      qa?: LineQa;
+    }
+  | {
+      kind: "del";
+      content: string;
+      oldLine: number;
+      comment?: string;
+      qa?: LineQa;
+    };
 
 export function diffLineNumber(line: DiffLine): number {
   return line.kind === "del" ? line.oldLine : line.newLine;

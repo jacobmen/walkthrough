@@ -1,0 +1,218 @@
+import { describe, expect, test } from "bun:test";
+
+import { Asker, type AskModel } from "./asker";
+import { add } from "./test-fixtures";
+
+type AskCall = {
+  prompt: string;
+  signal: AbortSignal;
+  deltas: (text: string) => void;
+  resolve: (reply: string) => void;
+  reject: (error: Error) => void;
+};
+
+/** Fake ask model: queued calls the test drives by hand. */
+function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
+  const calls: AskCall[] = [];
+  const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    calls.push({ prompt, signal, deltas: onTextDelta, resolve, reject });
+    return promise;
+  };
+  return { ask, calls };
+}
+
+/**
+ * Drains microtasks until the ask chain reaches the checked state; the ask
+ * chain is pure promise work, so no wall-clock waiting is involved.
+ */
+async function drainUntil(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 1000 && !check(); i++) await Promise.resolve();
+  expect(check()).toBe(true);
+}
+
+function makeAsker(ask: AskModel) {
+  let stateChanges = 0;
+  let deltas = 0;
+  const asker = new Asker(ask, {
+    onStateChange: () => {
+      stateChanges++;
+    },
+    onDelta: () => {
+      deltas++;
+    },
+  });
+  return { asker, stateChanges: () => stateChanges, deltas: () => deltas };
+}
+
+describe("Asker", () => {
+  test("ask queues the exact prompt and sets the line to asking", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker, stateChanges, deltas } = makeAsker(ask);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+
+    expect(line.qa).toEqual({ status: "asking", question: "why?", text: "" });
+    expect(stateChanges()).toBe(1);
+    expect(deltas()).toBe(0);
+
+    await drainUntil(() => calls.length === 1);
+    expect(calls[0]!.prompt).toBe(
+      "Answer this question succinctly and to the point about the tagged line of code.\n\na.ts:\n- Line 1: +alpha\n  Question: why?\n",
+    );
+  });
+
+  test("the second ask's model call starts only after the first settles", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker } = makeAsker(ask);
+    const l1 = add("alpha", 1);
+    const l2 = add("beta", 2);
+
+    asker.ask("a.ts", l1, "q1");
+    await drainUntil(() => calls.length === 1);
+
+    asker.ask("a.ts", l2, "q2");
+    expect(calls.length).toBe(1);
+
+    calls[0]!.resolve("a1");
+    await drainUntil(() => calls.length === 2);
+
+    expect(calls[1]!.prompt).toContain("Question: q2");
+  });
+
+  test("deltas grow the text and fire onDelta, not onStateChange", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker, stateChanges, deltas } = makeAsker(ask);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    calls[0]!.deltas("partial ");
+    calls[0]!.deltas("answer");
+
+    expect(line.qa).toEqual({
+      status: "asking",
+      question: "why?",
+      text: "partial answer",
+    });
+    expect(deltas()).toBe(2);
+    expect(stateChanges()).toBe(1);
+  });
+
+  test("a settled reply lands as answered with trimmed text and fires onStateChange", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker, stateChanges } = makeAsker(ask);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    calls[0]!.resolve("  reply  ");
+    await drainUntil(() => line.qa?.status === "answered");
+
+    expect(line.qa).toEqual({
+      status: "answered",
+      question: "why?",
+      text: "reply",
+    });
+    expect(stateChanges()).toBe(2); // queue + transition
+  });
+
+  test("a rejection lands as failed with the error message", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker, stateChanges } = makeAsker(ask);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    calls[0]!.reject(new Error("boom"));
+    await drainUntil(() => line.qa?.status === "failed");
+
+    expect(line.qa).toEqual({
+      status: "failed",
+      question: "why?",
+      error: "boom",
+    });
+    expect(stateChanges()).toBe(2);
+  });
+
+  test("an empty reply lands as failed with the empty-answer error", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker } = makeAsker(ask);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    calls[0]!.resolve("   ");
+    await drainUntil(() => line.qa?.status === "failed");
+
+    expect(line.qa).toEqual({
+      status: "failed",
+      question: "why?",
+      error: "model returned an empty answer",
+    });
+  });
+
+  test("re-asking the same line ignores stale deltas and resolve", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker, stateChanges, deltas } = makeAsker(ask);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "first?");
+    await drainUntil(() => calls.length === 1);
+
+    asker.ask("a.ts", line, "second?");
+    expect(calls.length).toBe(1); // serialized behind the first
+
+    calls[0]!.deltas("stale");
+    expect(line.qa).toEqual({
+      status: "asking",
+      question: "second?",
+      text: "",
+    });
+
+    calls[0]!.resolve("stale answer");
+    await drainUntil(() => calls.length === 2);
+
+    expect(line.qa).toEqual({
+      status: "asking",
+      question: "second?",
+      text: "",
+    });
+    expect(stateChanges()).toBe(2); // both queues; stale settle fired nothing
+    expect(deltas()).toBe(0);
+
+    calls[1]!.deltas("fresh");
+    expect(line.qa).toEqual({
+      status: "asking",
+      question: "second?",
+      text: "fresh",
+    });
+  });
+
+  test("abortPending aborts the signal; a rejected settle is swallowed silently", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker, stateChanges, deltas } = makeAsker(ask);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    asker.abortPending();
+    expect(calls[0]!.signal.aborted).toBe(true);
+
+    calls[0]!.reject(new Error("aborted"));
+    const line2 = add("beta", 2);
+    asker.ask("b.ts", line2, "next?"); // chain proves call 1 settled
+    await drainUntil(() => calls.length === 2);
+
+    expect(line.qa).toEqual({ status: "asking", question: "why?", text: "" });
+    expect(line2.qa).toEqual({ status: "asking", question: "next?", text: "" });
+    expect(stateChanges()).toBe(2); // both queues; aborted settle fired nothing
+    expect(deltas()).toBe(0);
+  });
+});

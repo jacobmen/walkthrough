@@ -9,7 +9,7 @@ const INITIAL_WIDTH = 80;
 const CHROME_WIDTH = 4; // two │ borders plus one padding cell on each side.
 
 /** Bordered single-row input that floats centered over the diff. */
-export class AnnotatePopup {
+export class TextInputPopup {
   readonly #onSubmit: (value: string) => void;
   readonly #onCancel: () => void;
   readonly #theme: ExtensionTheme;
