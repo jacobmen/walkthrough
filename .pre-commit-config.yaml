@@ -14,8 +14,8 @@ repos:
         pass_filenames: false
         always_run: true
       - id: test
-        name: bun test
-        entry: bun test
+        name: bun run test
+        entry: bun run test
         language: system
         pass_filenames: false
         always_run: true
