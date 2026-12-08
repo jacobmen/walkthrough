@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
 
+import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import { type AskModel } from "./asker";
 import type { DiffFile } from "./diff";
+import { type ViewerEnv } from "./editor";
 import { buildAnnotationsPrompt } from "./prompt";
 import { countComments } from "./review-model";
 import {
   add,
   binaryFile,
+  ctx,
   fakeUi,
   identityTheme,
   textFile,
@@ -21,6 +24,31 @@ function rejectAsk(): AskModel {
 }
 
 /**
+ * Env stub for tests that never press `o`; every method throws so an
+ * accidental editor flow fails loudly instead of silently passing.
+ */
+function stubEnv(): ViewerEnv {
+  return {
+    cwd: "/repo",
+    notify: () => {
+      throw new Error("not expected in this test");
+    },
+    editorCommand: () => {
+      throw new Error("not expected in this test");
+    },
+    readText: () => {
+      throw new Error("not expected in this test");
+    },
+    editInEditor: () => {
+      throw new Error("not expected in this test");
+    },
+    recapture: () => {
+      throw new Error("not expected in this test");
+    },
+  };
+}
+
+/**
  * Drains microtasks until the ask chain reaches the checked state; the ask
  * chain is pure promise work, so no wall-clock waiting is involved.
  */
@@ -30,7 +58,7 @@ async function drainUntil(check: () => boolean): Promise<void> {
 }
 
 /** Two text files of two `add` lines each. Cursor rows: alpha, beta, gamma, delta. */
-function makeViewer(ask: AskModel = rejectAsk()) {
+function makeViewer(ask: AskModel = rejectAsk(), env: ViewerEnv = stubEnv()) {
   const lines = [
     add("alpha", 1),
     add("beta", 2),
@@ -53,6 +81,7 @@ function makeViewer(ask: AskModel = rejectAsk()) {
       doneCalls++;
     },
     ask,
+    env,
   );
 
   return {
@@ -198,6 +227,7 @@ describe("file switch", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80);
@@ -252,6 +282,7 @@ describe("cursor position restore across file switches", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.handleInput("j"); // a.ts: beta
@@ -280,6 +311,7 @@ describe("cursor position restore across file switches", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80); // bodyRows = 37
@@ -312,6 +344,7 @@ describe("cursor position restore across file switches", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80);
@@ -342,6 +375,7 @@ describe("page keys", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80); // viewportRows = 38 → bodyRows = 37
@@ -368,6 +402,7 @@ describe("page keys", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80);
@@ -394,6 +429,7 @@ describe("page keys", () => {
         doneCalls++;
       },
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80); // viewportRows = 38 → bodyRows = 37, half = 18
@@ -421,6 +457,7 @@ describe("page keys", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80);
@@ -446,6 +483,7 @@ describe("page keys", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80);
@@ -471,6 +509,7 @@ describe("page keys", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80);
@@ -545,6 +584,7 @@ describe("annotate popup", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
   }
 
@@ -900,6 +940,7 @@ describe("gg and G jumps", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.handleInput("n");
@@ -1009,6 +1050,7 @@ describe("render shape", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     const first = viewer.render(80);
@@ -1039,6 +1081,7 @@ describe("render shape", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.render(80);
@@ -1174,6 +1217,7 @@ describe("help overlay", () => {
       identityTheme(),
       () => {},
       rejectAsk(),
+      stubEnv(),
     );
 
     viewer.handleInput("?");
@@ -1229,5 +1273,220 @@ describe("help overlay", () => {
     annotate(v.viewer, "moved");
 
     expect(v.lines[1]!.comment).toBe("moved");
+  });
+});
+
+describe("o — open in editor and resync", () => {
+  /** Cursor rows get bracketed, so the highlighted line is identifiable in renders. */
+  function cursorTheme(): ExtensionTheme {
+    return {
+      fg: (_color: string, text: string) => text,
+      bold: (text: string) => text,
+      bg: (_color: string, text: string) => `[${text}]`,
+      style: (_tokens: string | undefined, text: string) => text,
+    } as unknown as ExtensionTheme;
+  }
+
+  test("env notify renders as a transient status message; the next key clears it", () => {
+    // The host's notify does not paint inside overlays, so the viewer shows
+    // its own transient status row. The underlying notify stays uncalled.
+    let underlyingNotifyCalls = 0;
+    const env: ViewerEnv = {
+      cwd: "/repo",
+      notify: () => {
+        underlyingNotifyCalls++;
+      },
+      editorCommand: () => undefined,
+      readText: () => {
+        throw new Error("not expected in this test");
+      },
+      editInEditor: () => {
+        throw new Error("not expected in this test");
+      },
+      recapture: () => {
+        throw new Error("not expected in this test");
+      },
+    };
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(
+      [
+        textFile("a.ts", [
+          {
+            header: "@@ -1,2 +1,2 @@",
+            lines: [add("alpha", 1), add("beta", 2)],
+          },
+        ]),
+      ],
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+      env,
+    );
+
+    viewer.handleInput("o");
+    const title = viewer.render(80)[0]!;
+    expect(title).toContain(
+      "Set $VISUAL or $EDITOR to edit in an external editor.",
+    );
+    expect(underlyingNotifyCalls).toBe(0);
+
+    viewer.handleInput("j");
+    expect(viewer.render(80)[0]).not.toContain("$VISUAL");
+  });
+
+  test("the full flow lands: annotation follows the moved line, files mutated in place", async () => {
+    const lines = [add("alpha", 1), add("beta", 2)];
+    const files: NonEmpty<DiffFile> = [
+      textFile("a.ts", [{ header: "@@ -1,2 +1,2 @@", lines }]),
+      textFile("b.ts", [
+        {
+          header: "@@ -1,2 +1,2 @@",
+          lines: [add("gamma", 1), add("delta", 2)],
+        },
+      ]),
+    ];
+    const fresh = textFile("a.ts", [
+      {
+        header: "@@ -1,2 +1,3 @@",
+        lines: [ctx("alpha", 1, 1), ctx("beta", 2, 2), add("tail", 3)],
+      },
+    ]);
+    let onDisk = "alpha\nbeta\n";
+    const env: ViewerEnv = {
+      cwd: "/repo",
+      notify: () => {},
+      editorCommand: () => "ed",
+      readText: async (p) => (p === "/repo/a.ts" ? onDisk : undefined),
+      editInEditor: async () => {
+        onDisk = "alpha\nbeta\ntail\n";
+        return 0;
+      },
+      recapture: async () => [fresh, files[1]!],
+    };
+
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      cursorTheme(),
+      () => {},
+      rejectAsk(),
+      env,
+    );
+
+    viewer.handleInput("j");
+    annotate(viewer, "c1");
+    expect(lines[1]!.comment).toBe("c1");
+
+    viewer.handleInput("o");
+    await drainUntil(() => files[0] === fresh);
+
+    expect(files[0]).toBe(fresh);
+    expect(files).toHaveLength(2);
+    expect(files[1]!.path).toBe("b.ts");
+    expect(fresh.hunks[0]!.lines[1]!.comment).toBe("c1");
+
+    const rows = viewer.render(80);
+    // The bracketed `[N/M]` file header also contains "[", so exclude it;
+    // the cursor row is the only other bg-painted row.
+    const cursorOn = rows.filter((r) => r.includes("[") && !r.includes("/"));
+    expect(cursorOn).toHaveLength(1);
+    expect(cursorOn[0]).toContain("beta"); // cursor restored to the moved line
+    expect(rows.some((r) => r.includes("●") && r.includes("c1"))).toBe(true);
+  });
+
+  test("the last file reverting clears its comments and finishes", async () => {
+    const lines = [ctx("one", 1, 1), add("two", 2)];
+    const files: NonEmpty<DiffFile> = [
+      textFile("a.ts", [{ header: "@@", lines }]),
+    ];
+    let onDisk = "one\ntwo\n";
+    const env: ViewerEnv = {
+      cwd: "/repo",
+      notify: () => {},
+      editorCommand: () => "ed",
+      readText: async () => onDisk,
+      editInEditor: async () => {
+        onDisk = "one\n"; // edit reverts the only change
+        return 0;
+      },
+      recapture: async () => [],
+    };
+
+    const { ui } = fakeUi(40);
+    let doneCalls = 0;
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {
+        doneCalls++;
+      },
+      rejectAsk(),
+      env,
+    );
+
+    viewer.handleInput("j");
+    annotate(viewer, "c1");
+    expect(lines[1]!.comment).toBe("c1");
+
+    viewer.handleInput("o");
+    await drainUntil(() => doneCalls === 1);
+
+    expect(lines[1]!.comment).toBeUndefined(); // clearComments saw the annotation
+    expect(viewer.render(80)[0]).toContain(
+      "No unstaged changes remain — finishing.",
+    );
+  });
+
+  test("a mid-ring removal splices the files array and renumbers entries", async () => {
+    const files: NonEmpty<DiffFile> = [
+      textFile("a.ts", [
+        { header: "@@ -1,2 +1,2 @@", lines: [add("alpha", 1), add("beta", 2)] },
+      ]),
+      textFile("b.ts", [
+        {
+          header: "@@ -1,2 +1,2 @@",
+          lines: [add("gamma", 1), add("delta", 2)],
+        },
+      ]),
+    ];
+    let onDisk = "alpha\nbeta\n";
+    const env: ViewerEnv = {
+      cwd: "/repo",
+      notify: () => {},
+      editorCommand: () => "ed",
+      readText: async () => onDisk,
+      editInEditor: async () => {
+        onDisk = "alpha\n"; // a.ts no longer differs
+        return 0;
+      },
+      recapture: async () => [files[1]!],
+    };
+
+    const { ui } = fakeUi(40);
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+      env,
+    );
+
+    const before = viewer.render(80);
+    expect(before.some((r) => r.includes("[1/2]"))).toBe(true);
+
+    viewer.handleInput("o");
+    await drainUntil(() => files.length === 1);
+
+    expect(files[0]!.path).toBe("b.ts");
+    const after = viewer.render(80);
+    expect(after[0]).toContain(
+      "a.ts no longer differs — removed from the review.",
+    );
+    expect(after.some((r) => r.includes("[1/1]"))).toBe(true);
+    expect(after.some((r) => r.includes("gamma"))).toBe(true);
   });
 });

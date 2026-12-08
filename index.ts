@@ -1,7 +1,12 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import {
+  getEditorCommand,
+  openEditorOnPath,
+} from "@oh-my-pi/pi-coding-agent/utils/external-editor";
 
 import { type AskModel } from "./lib/asker";
 import { captureDiff, type DiffFile } from "./lib/diff";
+import { type ViewerEnv } from "./lib/editor";
 import { buildAnnotationsPrompt } from "./lib/prompt";
 import { nonEmpty, WalkthroughViewer } from "./lib/viewer";
 
@@ -46,9 +51,21 @@ export default function walkthrough(pi: ExtensionAPI) {
         }).then((result) => result.replyText);
       };
 
+      const env: ViewerEnv = {
+        cwd: ctx.cwd,
+        notify: (message, type) => ctx.ui.notify(message, type),
+        editorCommand: getEditorCommand,
+        readText: (p) =>
+          Bun.file(p)
+            .text()
+            .catch(() => undefined),
+        editInEditor: openEditorOnPath,
+        recapture: () => captureDiff(pi.exec, ctx.cwd),
+      };
+
       await ctx.ui.custom(
         (tui, theme, _keybindings, done) =>
-          new WalkthroughViewer(files, tui, theme, done, ask),
+          new WalkthroughViewer(files, tui, theme, done, ask, env),
         { overlay: true },
       );
 

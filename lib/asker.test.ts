@@ -215,4 +215,76 @@ describe("Asker", () => {
     expect(stateChanges()).toBe(2); // both queues; aborted settle fired nothing
     expect(deltas()).toBe(0);
   });
+
+  test("retarget moves a streaming answer to the new line", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker } = makeAsker(ask);
+    const from = add("alpha", 1);
+    const to = add("alpha", 2);
+
+    asker.ask("a.ts", from, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    asker.retarget(from, to);
+    expect(to.qa).toBe(from.qa); // one state object, now displayed on the new line
+
+    calls[0]!.deltas("partial");
+    expect(to.qa).toEqual({
+      status: "asking",
+      question: "why?",
+      text: "partial",
+    });
+
+    calls[0]!.resolve("done");
+    await drainUntil(() => to.qa?.status === "answered");
+
+    expect(to.qa).toEqual({
+      status: "answered",
+      question: "why?",
+      text: "done",
+    });
+  });
+
+  test("abortFor kills only that line's ask and leaves other pending asks running", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker } = makeAsker(ask);
+    const dropped = add("alpha", 1);
+    const kept = add("beta", 2);
+
+    asker.ask("a.ts", dropped, "q1");
+    await drainUntil(() => calls.length === 1);
+    asker.ask("a.ts", kept, "q2");
+
+    asker.abortFor(dropped);
+    expect(calls[0]!.signal.aborted).toBe(true);
+    expect(calls).toHaveLength(1); // q2 still queued behind q1
+
+    calls[0]!.reject(new Error("aborted")); // the aborted model call settles
+    await drainUntil(() => calls.length === 2);
+
+    expect(calls[1]!.signal.aborted).toBe(false);
+    expect(dropped.qa).toEqual({ status: "asking", question: "q1", text: "" });
+    expect(kept.qa).toEqual({ status: "asking", question: "q2", text: "" });
+  });
+
+  test("retarget after settle is a no-op", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker } = makeAsker(ask);
+    const from = add("alpha", 1);
+    const to = add("alpha", 2);
+
+    asker.ask("a.ts", from, "why?");
+    await drainUntil(() => calls.length === 1);
+    calls[0]!.resolve("done");
+    await drainUntil(() => from.qa?.status === "answered");
+
+    asker.retarget(from, to);
+
+    expect(from.qa).toEqual({
+      status: "answered",
+      question: "why?",
+      text: "done",
+    });
+    expect(to.qa).toBeUndefined();
+  });
 });

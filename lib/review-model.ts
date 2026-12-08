@@ -112,6 +112,54 @@ export function clearAnswers(files: readonly DiffFile[]): void {
   }
 }
 
+/** Hunk-ordered lines carrying an annotation or an answer (text files only). */
+export function annotatedLines(file: DiffFile): DiffLine[] {
+  if (file.kind !== "text") return [];
+  const out: DiffLine[] = [];
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      if (line.comment !== undefined || line.qa !== undefined) out.push(line);
+    }
+  }
+  return out;
+}
+
+/** Returns index of previous cursor line at its new position after an edit */
+export function restoredCursor(
+  cursorRows: readonly CursorRow[],
+  cursorLine: DiffLine | undefined,
+  oldToNew: readonly (number | null)[],
+  previousCursor: number,
+): number {
+  if (cursorRows.length === 0) return 0;
+
+  let target = -1;
+  if (cursorLine !== undefined) {
+    if (cursorLine.kind === "del") {
+      target = cursorRows.findIndex(
+        (r) =>
+          r.row.line.kind === "del" &&
+          r.row.line.oldLine === cursorLine.oldLine &&
+          r.row.line.content === cursorLine.content,
+      );
+    } else {
+      const mapped = oldToNew[cursorLine.newLine - 1];
+
+      if (typeof mapped === "number") {
+        target = cursorRows.findIndex(
+          (r) => r.row.line.kind !== "del" && r.row.line.newLine === mapped,
+        );
+      }
+    }
+  }
+
+  if (target < 0) {
+    return Math.min(Math.max(previousCursor, 0), cursorRows.length - 1);
+  }
+
+  return target;
+}
+
 export function scrollIntoView(
   offset: number,
   cursorRowIndex: number,

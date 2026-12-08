@@ -7,11 +7,16 @@ export type AskModel = (options: {
   onTextDelta: (delta: string) => void;
 }) => Promise<string>;
 
+type PendingAsk = {
+  line: DiffLine;
+  state: Extract<LineQa, { status: "asking" }>;
+};
+
 export class Asker {
   readonly #ask: AskModel;
   readonly #handlers: { onStateChange: () => void; onDelta: () => void };
   #chain: Promise<void> = Promise.resolve();
-  readonly #aborters = new Set<AbortController>();
+  readonly #pending = new Map<AbortController, PendingAsk>();
 
   constructor(
     ask: AskModel,
@@ -28,38 +33,57 @@ export class Asker {
       text: "",
     };
     const controller = new AbortController();
-    this.#aborters.add(controller);
+    this.#pending.set(controller, { line, state });
     line.qa = state;
     const prompt = buildQuestionPrompt(path, line, question);
     this.#handlers.onStateChange();
-    this.#chain = this.#chain.then(() =>
-      this.#runAsk(line, state, prompt, controller),
-    );
+    this.#chain = this.#chain.then(() => this.#runAsk(controller, prompt));
   }
 
   abortPending(): void {
-    for (const controller of this.#aborters) controller.abort();
+    for (const controller of this.#pending.keys()) controller.abort();
   }
 
-  async #runAsk(
-    line: DiffLine,
-    state: Extract<LineQa, { status: "asking" }>,
-    prompt: string,
-    controller: AbortController,
-  ): Promise<void> {
+  /** Points an in-flight ask at the line's new position after an edit. */
+  retarget(oldLine: DiffLine, newLine: DiffLine): void {
+    for (const entry of this.#pending.values()) {
+      if (entry.line !== oldLine) continue;
+      entry.line = newLine;
+      newLine.qa = entry.state;
+    }
+  }
+
+  /** Aborts every in-flight ask attached to a dropped line. */
+  abortFor(line: DiffLine): void {
+    for (const [controller, entry] of this.#pending) {
+      if (entry.line !== line) continue;
+      controller.abort();
+      this.#pending.delete(controller);
+    }
+  }
+
+  async #runAsk(controller: AbortController, prompt: string): Promise<void> {
+    const entry = this.#pending.get(controller);
+    if (!entry) return;
+    const { state } = entry;
+
     try {
       const reply = await this.#ask({
         prompt,
         signal: controller.signal,
         onTextDelta: (delta) => {
-          if (line.qa !== state) return;
+          const live = this.#pending.get(controller);
+          if (!live || live.line.qa !== state) return;
           state.text += delta;
           this.#handlers.onDelta();
         },
       });
-      if (line.qa !== state) return;
+
+      const live = this.#pending.get(controller);
+      if (!live || live.line.qa !== state) return;
+
       const trimmed = reply.trim();
-      line.qa =
+      live.line.qa =
         trimmed === ""
           ? {
               status: "failed",
@@ -68,15 +92,18 @@ export class Asker {
             }
           : { status: "answered", question: state.question, text: trimmed };
     } catch (err) {
-      if (controller.signal.aborted || line.qa !== state) return;
-      line.qa = {
+      const live = this.#pending.get(controller);
+      if (!live || controller.signal.aborted || live.line.qa !== state) return;
+
+      live.line.qa = {
         status: "failed",
         question: state.question,
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      this.#aborters.delete(controller);
+      this.#pending.delete(controller);
     }
+
     this.#handlers.onStateChange();
   }
 }

@@ -25,11 +25,16 @@ export function del(content: string, oldLine: number): DelLine {
   return { kind: "del", content, oldLine };
 }
 
-export function textFile(path: string, hunks: DiffHunk[]): DiffFile {
+export function textFile(
+  path: string,
+  hunks: DiffHunk[],
+): Extract<DiffFile, { kind: "text" }> {
   return { kind: "text", path, status: "modified", hunks };
 }
 
-export function binaryFile(path: string): DiffFile {
+export function binaryFile(
+  path: string,
+): Extract<DiffFile, { kind: "binary" }> {
   return { kind: "binary", path, status: "modified" };
 }
 

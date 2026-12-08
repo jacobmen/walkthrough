@@ -17,6 +17,7 @@ import {
 
 import { Asker, type AskModel } from "./asker";
 import { type DiffFile, diffLineNumber } from "./diff";
+import { type EditApplication, Editor, type ViewerEnv } from "./editor";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import { command, type Keymap, KeyTrie, prefix } from "./keymap";
 import { fillBackground } from "./paint";
@@ -24,17 +25,25 @@ import { QuitOverlay } from "./quit-overlay";
 import {
   applyComment,
   buildRows,
+  clearAnswers,
   clearComments,
   countComments,
   type CursorRow,
   gutterWidths,
   moveCursor,
+  restoredCursor,
   type Row,
   scrollIntoView,
 } from "./review-model";
 import { TextInputPopup } from "./text-input-popup";
 
 const ANNOTATION_MARKER = "●";
+
+const STATUS_TONE = {
+  info: "dim",
+  warning: "muted",
+  error: "error",
+} as const;
 
 export type NonEmpty<T> = [T, ...T[]];
 
@@ -96,10 +105,14 @@ export class WalkthroughViewer implements ExtensionRows {
   #popup: TextInputPopup | null = null;
   #lastViewportRows = 20;
   readonly #asker: Asker;
+  readonly #env: ViewerEnv;
+  readonly #editor: Editor;
   readonly #bindings: BindingSpec[];
   readonly #keys: KeyTrie;
   readonly #quitOverlay: QuitOverlay;
   #help: HelpOverlay | null = null;
+  #status: { message: string; type: "info" | "warning" | "error" } | null =
+    null;
 
   constructor(
     files: NonEmpty<DiffFile>,
@@ -107,11 +120,16 @@ export class WalkthroughViewer implements ExtensionRows {
     theme: ExtensionTheme,
     done: (result: null) => void,
     ask: AskModel,
+    env: ViewerEnv,
   ) {
     this.#ui = ui;
     this.#theme = theme;
     this.#done = done;
     this.#files = files;
+    this.#env = {
+      ...env,
+      notify: (message, type) => this.#setStatus(message, type),
+    };
     this.#asker = new Asker(ask, {
       onStateChange: () => {
         this.#rebuildRows();
@@ -119,6 +137,21 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       onDelta: () => this.#ui.requestRender(),
     });
+    this.#editor = new Editor(
+      () => ({
+        file: this.#current.file,
+        index: this.#current.index,
+        cursor: this.#current.cursor,
+        cursorLine: this.#current.cursorRows[this.#current.cursor]?.row.line,
+      }),
+      ui,
+      this.#asker,
+      this.#env,
+      {
+        apply: (application) => this.#applyEdit(application),
+        remove: () => this.#removeEditedFile(),
+      },
+    );
     this.#quitOverlay = new QuitOverlay(theme, {
       onConfirm: () => {
         clearComments(this.#files);
@@ -232,6 +265,14 @@ export class WalkthroughViewer implements ExtensionRows {
         run: () => this.#startAsk(),
       },
       {
+        key: "o",
+        label: "o",
+        description: "open the file in your editor",
+        run: () => {
+          void this.#editor.open();
+        },
+      },
+      {
         key: "d",
         label: "d",
         description: "finish and collect comments",
@@ -282,6 +323,7 @@ export class WalkthroughViewer implements ExtensionRows {
   }
 
   #handleKey(key: KeyEvent): void {
+    this.#status = null;
     if (this.#popup) {
       this.#popup.handleKey(key);
       this.#ui.requestRender();
@@ -385,12 +427,24 @@ export class WalkthroughViewer implements ExtensionRows {
     return rows;
   }
 
+  #setStatus(
+    message: string,
+    type: "info" | "warning" | "error" = "info",
+  ): void {
+    this.#status = { message, type };
+    this.#ui.requestRender();
+  }
+
   #renderTitle(commentCount: number, width: number): string {
     const theme = this.#theme;
     const title = `${theme.fg("dim", "walkthrough · unstaged changes · ")}${theme.fg("accent", `${commentCount} comments`)}`;
 
-    const right =
-      this.#keys.pending !== ""
+    const right = this.#status
+      ? theme.fg(
+          STATUS_TONE[this.#status.type],
+          singleLine(this.#status.message),
+        )
+      : this.#keys.pending !== ""
         ? theme.fg("accent", theme.bold(this.#keys.pending))
         : theme.fg("dim", "? for help");
 
@@ -570,8 +624,54 @@ export class WalkthroughViewer implements ExtensionRows {
   }
 
   #finish(): void {
+    this.#editor.close();
     this.#asker.abortPending();
     this.#done(null);
+  }
+
+  #applyEdit(application: EditApplication): void {
+    this.#files[application.fileIndex] = application.freshFile;
+    const built = buildRows(application.freshFile);
+
+    this.#entries[0] = {
+      file: application.freshFile,
+      index: application.fileIndex,
+      cursor: restoredCursor(
+        built.cursorRows,
+        application.cursorLine,
+        application.oldToNew,
+        application.previousCursor,
+      ),
+      scrollOffset: 0,
+      ...built,
+    };
+
+    this.#ui.requestRender();
+  }
+
+  #removeEditedFile(): void {
+    const file = this.#current.file;
+    const fileIndex = this.#current.index;
+
+    if (this.#files.length === 1) {
+      clearComments([file]);
+      clearAnswers([file]);
+      this.#env.notify("No unstaged changes remain — finishing.", "info");
+      this.#finish();
+      return;
+    }
+
+    this.#files.splice(fileIndex, 1);
+    this.#entries.splice(0, 1);
+    for (const entry of this.#entries) {
+      if (entry.index > fileIndex) entry.index--;
+    }
+
+    this.#env.notify(
+      `${file.path} no longer differs — removed from the review.`,
+      "info",
+    );
+    this.#ui.requestRender();
   }
 
   #quit(): void {

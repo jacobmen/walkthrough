@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { LineQa } from "./diff";
 import {
+  annotatedLines,
   applyComment,
   buildRows,
   clearAnswers,
@@ -9,6 +10,7 @@ import {
   countComments,
   gutterWidths,
   moveCursor,
+  restoredCursor,
   scrollIntoView,
 } from "./review-model";
 import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
@@ -320,5 +322,88 @@ describe("clearAnswers", () => {
     expect(l1.qa).toBeUndefined();
     expect(l2.qa).toBeUndefined();
     expect(l1.comment).toBe("c1");
+  });
+});
+
+describe("annotatedLines", () => {
+  test("returns hunk-ordered lines with a comment or an answer; skips bare lines", () => {
+    const l1 = ctx("a", 1, 1);
+    const l2 = add("b", 2);
+    l1.comment = "c1";
+    l2.qa = { status: "answered", question: "q", text: "t" };
+    const l3 = ctx("c", 3, 3);
+
+    const file = textFile("f.ts", [{ header: "@@", lines: [l1, l2, l3] }]);
+
+    expect(annotatedLines(file)).toEqual([l1, l2]);
+  });
+
+  test("a binary file has no annotated lines", () => {
+    expect(annotatedLines(binaryFile("f.bin"))).toEqual([]);
+  });
+});
+
+describe("restoredCursor", () => {
+  test("restores to the cursor line's new position", () => {
+    const rows = buildRows(
+      textFile("f.ts", [
+        {
+          header: "@@ -1,3 +1,3 @@",
+          lines: [ctx("one", 1, 1), ctx("two", 2, 2), ctx("three", 3, 3)],
+        },
+      ]),
+    ).cursorRows;
+
+    expect(restoredCursor(rows, ctx("two", 2, 2), [1, 2, 3, 4], 1)).toBe(1);
+
+    // An insertion above: the fresh rows show the line at newLine 3.
+    const shifted = buildRows(
+      textFile("f.ts", [
+        {
+          header: "@@ -1,3 +1,4 @@",
+          lines: [
+            ctx("zero", 1, 1),
+            ctx("one", 2, 2),
+            ctx("two", 3, 3),
+            ctx("three", 4, 4),
+          ],
+        },
+      ]),
+    ).cursorRows;
+    expect(restoredCursor(shifted, ctx("two", 2, 2), [2, 3, 4, 5], 0)).toBe(2);
+  });
+
+  test("a del cursor line re-matches by old number and content", () => {
+    const rows = buildRows(
+      textFile("f.ts", [
+        {
+          header: "@@ -2,2 +2,1 @@",
+          lines: [del("gone", 2), ctx("kept", 3, 2)],
+        },
+      ]),
+    ).cursorRows;
+
+    expect(restoredCursor(rows, del("gone", 2), [null, 2], 0)).toBe(0);
+    // Same number but different content: no match → clamp.
+    expect(restoredCursor(rows, del("other", 2), [null, 2], 1)).toBe(1);
+  });
+
+  test("an unmatched line clamps the previous cursor into the rebuilt rows", () => {
+    const rows = buildRows(
+      textFile("f.ts", [
+        {
+          header: "@@ -1,2 +1,2 @@",
+          lines: [ctx("one", 1, 1), ctx("two", 2, 2)],
+        },
+      ]),
+    ).cursorRows;
+
+    expect(restoredCursor(rows, undefined, [], 5)).toBe(1);
+    expect(restoredCursor(rows, ctx("two", 2, 2), [1, null], 5)).toBe(1);
+    expect(restoredCursor(rows, ctx("gone", 9, 9), [1, 2], 5)).toBe(1);
+  });
+
+  test("empty cursor rows restore to 0", () => {
+    expect(restoredCursor([], ctx("one", 1, 1), [1], 3)).toBe(0);
   });
 });
