@@ -714,6 +714,40 @@ describe("ask the model", () => {
     expect(out[qaAt]!.trimStart().startsWith("?")).toBe(true);
   });
 
+  test("answered QA rows wrap beside the answer column", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    const answer = Array.from({ length: 40 }, (_, i) => `tok${i}`).join(" ");
+    calls[0]!.resolve(answer);
+    await drainUntil(() =>
+      v.viewer.render(80).some((row) => row.includes("tok0")),
+    );
+
+    const out = v.viewer.render(80);
+    const firstAt = out.findIndex((row) => row.startsWith("   ? tok0"));
+    expect(firstAt).toBeGreaterThan(-1);
+
+    const rows: string[] = [];
+    for (let i = firstAt; i < out.length; i++) {
+      const row = out[i]!;
+      if (i > firstAt && !row.startsWith("     tok")) break;
+      rows.push(row);
+    }
+
+    // The answer exceeds the width, so it spans more than one row.
+    expect(rows.length).toBeGreaterThan(1);
+    // First row: gutter + "? " prefix, answer starts at column 5.
+    expect(rows[0]!.startsWith("   ? tok0")).toBe(true);
+    // Continuation rows: leading blanks match the first row's answer column.
+    for (const row of rows.slice(1)) {
+      expect(row.startsWith("     ")).toBe(true);
+      expect(row[5]).not.toBe(" ");
+    }
+  });
+
   test("rejection lands as a failed row with the error message", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);

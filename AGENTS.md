@@ -31,3 +31,4 @@ pty driver `scripts/omp-pty.ts`.
 3. Abide by the following principle as much as possible without sacrificing clarity or correctness: make illegal state unrepresentable.
 4. All code needs to be easily testable with automated unit tests.
 5. Do not add comments unless they explain what the code cannot.
+6. Bump the version in package.json with every update, choosing the SEMVER component (major/minor/patch) appropriate to the change.

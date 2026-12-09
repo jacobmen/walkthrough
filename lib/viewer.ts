@@ -12,7 +12,7 @@ import {
   sliceColumns,
   truncate,
   visibleWidth,
-  wrapBeside,
+  wrap,
 } from "@oh-my-pi/pi-tui/text/width";
 
 import { Asker, type AskModel } from "./asker";
@@ -36,6 +36,22 @@ import {
   scrollIntoView,
 } from "./review-model";
 import { TextInputPopup } from "./text-input-popup";
+
+function wrapBeside(
+  prefix: string,
+  content: string,
+  width: number,
+  continuation?: string,
+): string[] {
+  const prefixWidth = visibleWidth(prefix);
+  const next = continuation ?? " ".repeat(prefixWidth);
+  const rows = wrap(
+    content,
+    Math.max(1, width - Math.max(prefixWidth, visibleWidth(next))),
+  );
+  if (rows.length === 0) return [prefix];
+  return rows.map((row, index) => `${index === 0 ? prefix : next}${row}`);
+}
 
 const ANNOTATION_MARKER = "●";
 
