@@ -662,7 +662,7 @@ describe("ask the model", () => {
     v.viewer.handleInput("\r");
     await drainUntil(() => calls.length === 1);
     expect(calls[0]!.prompt).toBe(
-      "Answer this question succinctly and to the point about the tagged line of code.\n\na.ts:\n- Line 1: +alpha\n  Question: what does this do?\n",
+      "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: what does this do?\n",
     );
 
     const out = v.viewer.render(80);
@@ -746,6 +746,24 @@ describe("ask the model", () => {
       expect(row.startsWith("     ")).toBe(true);
       expect(row[5]).not.toBe(" ");
     }
+  });
+
+  test("multi-line answers render one row per answer line", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    calls[0]!.resolve("- one\r\n- two\r\n- three");
+    await drainUntil(() =>
+      v.viewer.render(80).some((row) => row.includes("- three")),
+    );
+
+    const out = v.viewer.render(80);
+    const firstAt = out.findIndex((row) => row.startsWith("   ? - one"));
+    expect(firstAt).toBeGreaterThan(-1);
+    expect(out[firstAt + 1]!.startsWith("     - two")).toBe(true);
+    expect(out[firstAt + 2]!.startsWith("     - three")).toBe(true);
   });
 
   test("rejection lands as a failed row with the error message", async () => {

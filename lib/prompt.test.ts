@@ -103,7 +103,7 @@ describe("buildQuestionPrompt", () => {
 
     expect(out).toBe(
       [
-        "Answer this question succinctly and to the point about the tagged line of code.",
+        "Answer this question about the tagged line of code in a few short bullet points.",
         "",
         "a.ts:",
         "- Line 1: kept",

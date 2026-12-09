@@ -59,7 +59,7 @@ describe("Asker", () => {
 
     await drainUntil(() => calls.length === 1);
     expect(calls[0]!.prompt).toBe(
-      "Answer this question succinctly and to the point about the tagged line of code.\n\na.ts:\n- Line 1: +alpha\n  Question: why?\n",
+      "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: why?\n",
     );
   });
 

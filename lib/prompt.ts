@@ -46,5 +46,5 @@ export function buildQuestionPrompt(
   question: string,
 ): string {
   const { snapshot, removed } = linePointParts(line);
-  return `Answer this question succinctly and to the point about the tagged line of code.\n\n${path}:\n- Line ${diffLineNumber(line)}${removed}: ${snapshot}\n  Question: ${question}\n`;
+  return `Answer this question about the tagged line of code in a few short bullet points.\n\n${path}:\n- Line ${diffLineNumber(line)}${removed}: ${snapshot}\n  Question: ${question}\n`;
 }

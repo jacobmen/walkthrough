@@ -7,7 +7,7 @@ import type {
 import type { InputEvent } from "@oh-my-pi/pi-tui/driver/contract";
 import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
 import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
-import { singleLine } from "@oh-my-pi/pi-tui/text/sanitize";
+import { displayLines, singleLine } from "@oh-my-pi/pi-tui/text/sanitize";
 import {
   sliceColumns,
   truncate,
@@ -548,11 +548,15 @@ export class WalkthroughViewer implements ExtensionRows {
           : "error";
     const content = qa.status === "failed" ? `error: ${qa.error}` : qa.text;
     const gutter = " ".repeat(maxOld + 1 + maxNew);
-    const wrapped = wrapBeside(
-      `${gutter} ${theme.fg(tone, "?")} `,
-      theme.fg(tone, singleLine(content)),
-      width,
-      `${gutter}   `,
+    const prefix = `${gutter} ${theme.fg(tone, "?")} `;
+    const continuation = `${gutter}   `;
+    const wrapped = displayLines(content).flatMap((line, index) =>
+      wrapBeside(
+        index === 0 ? prefix : continuation,
+        theme.fg(tone, line),
+        width,
+        continuation,
+      ),
     );
     return wrapped.slice(0, Math.max(0, budget));
   }
