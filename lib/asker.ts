@@ -1,6 +1,8 @@
 import { type DiffLine, type LineQa } from "./diff";
 import { buildQuestionPrompt } from "./prompt";
 
+export type ReadSource = (path: string) => Promise<string | undefined>;
+
 export type AskModel = (options: {
   prompt: string;
   signal: AbortSignal;
@@ -14,6 +16,7 @@ type PendingAsk = {
 
 export class Asker {
   readonly #ask: AskModel;
+  readonly #readSource: ReadSource;
   readonly #handlers: { onStateChange: () => void; onDelta: () => void };
   #chain: Promise<void> = Promise.resolve();
   readonly #pending = new Map<AbortController, PendingAsk>();
@@ -21,8 +24,10 @@ export class Asker {
   constructor(
     ask: AskModel,
     handlers: { onStateChange: () => void; onDelta: () => void },
+    readSource: ReadSource,
   ) {
     this.#ask = ask;
+    this.#readSource = readSource;
     this.#handlers = handlers;
   }
 
@@ -32,12 +37,37 @@ export class Asker {
       question,
       text: "",
     };
+
     const controller = new AbortController();
     this.#pending.set(controller, { line, state });
     line.qa = state;
-    const prompt = buildQuestionPrompt(path, line, question);
+
     this.#handlers.onStateChange();
-    this.#chain = this.#chain.then(() => this.#runAsk(controller, prompt));
+
+    this.#chain = this.#chain.then(async () => {
+      const source = await Promise.resolve()
+        .then(() => this.#readSource(path))
+        .catch(() => undefined);
+
+      const live = this.#pending.get(controller);
+      if (!live || live.line.qa !== state) return;
+
+      if (source === undefined) {
+        live.line.qa = {
+          status: "failed",
+          question,
+          error: `could not read ${path}`,
+        };
+        this.#pending.delete(controller);
+        this.#handlers.onStateChange();
+        return;
+      }
+
+      await this.#runAsk(
+        controller,
+        buildQuestionPrompt(path, line, question, source),
+      );
+    });
   }
 
   abortPending(): void {

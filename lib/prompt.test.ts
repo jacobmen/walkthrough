@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { buildAnnotationsPrompt, buildQuestionPrompt } from "./prompt";
+import {
+  buildAnnotationsPrompt,
+  buildQuestionPrompt,
+  numberedSource,
+} from "./prompt";
 import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
 
 describe("buildAnnotationsPrompt", () => {
@@ -99,7 +103,12 @@ describe("buildAnnotationsPrompt", () => {
 
 describe("buildQuestionPrompt", () => {
   test("context line: exact template", () => {
-    const out = buildQuestionPrompt("a.ts", ctx("kept", 1, 1), "what is this?");
+    const out = buildQuestionPrompt(
+      "a.ts",
+      ctx("kept", 1, 1),
+      "what is this?",
+      "kept\nnext",
+    );
 
     expect(out).toBe(
       [
@@ -109,22 +118,83 @@ describe("buildQuestionPrompt", () => {
         "- Line 1: kept",
         "  Question: what is this?",
         "",
+        "a.ts (current content, line numbers prepended):",
+        "1 | kept",
+        "2 | next",
+        "",
       ].join("\n"),
     );
   });
 
   test("add line: plus-prefixed snapshot", () => {
-    const out = buildQuestionPrompt("a.ts", add("x = 1", 3), "why?");
+    const out = buildQuestionPrompt(
+      "a.ts",
+      add("x = 1", 3),
+      "why?",
+      "one\ntwo\nx = 1\nfour",
+    );
 
     expect(out).toContain("a.ts:");
     expect(out).toContain("- Line 3: +x = 1");
     expect(out).toContain("  Question: why?");
+    expect(out).toContain("3 | x = 1");
     expect(out.endsWith("\n")).toBe(true);
   });
 
   test("del line: minus-prefixed snapshot marked removed", () => {
-    const out = buildQuestionPrompt("a.ts", del("gone", 2), "why?");
+    const out = buildQuestionPrompt(
+      "a.ts",
+      del("gone", 2),
+      "why?",
+      "gone\nnew",
+    );
 
     expect(out).toContain("- Line 2 (removed): -gone");
+    expect(out).toContain("1 | gone");
+  });
+});
+
+describe("numberedSource", () => {
+  test("full file within cap: every line numbered with padded width", () => {
+    expect(numberedSource("a\nb", 1, 80_000)).toBe("1 | a\n2 | b");
+  });
+
+  test("symmetric window around focus omits equal counts on both sides", () => {
+    const content = Array.from({ length: 49 }, (_, i) => `l${i + 1}`).join(
+      "\n",
+    );
+    const out = numberedSource(content, 25, 200);
+
+    expect(out).toContain("25 | l25");
+
+    const above = out.match(/… (\d+) lines above omitted …/);
+    const below = out.match(/… (\d+) lines below omitted …/);
+    expect(above).not.toBeNull();
+    expect(below).not.toBeNull();
+    expect(above![1]).toBe(below![1]);
+
+    const markerLen = above![0].length + 1 + below![0].length + 1;
+    expect(out.length - markerLen).toBeLessThanOrEqual(200);
+  });
+
+  test("edge clamp: focus near end keeps the last line", () => {
+    const content = Array.from({ length: 50 }, (_, i) => `l${i + 1}`).join(
+      "\n",
+    );
+    const out = numberedSource(content, 49, 100);
+
+    expect(out).toContain("50 | l50");
+    expect(out).toMatch(/… \d+ lines above omitted …/);
+    expect(out).not.toContain("lines below omitted");
+  });
+
+  test("empty content: single numbered empty line", () => {
+    expect(numberedSource("", 1, 80_000)).toBe("1 | ");
+  });
+
+  test("cap smaller than one numbered line: focus line still kept", () => {
+    expect(numberedSource("way too long for the cap", 1, 5)).toBe(
+      "1 | way too long for the cap",
+    );
   });
 });

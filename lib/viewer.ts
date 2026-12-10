@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type {
   ExtensionRows,
   ExtensionTheme,
@@ -146,13 +148,17 @@ export class WalkthroughViewer implements ExtensionRows {
       ...env,
       notify: (message, type) => this.#setStatus(message, type),
     };
-    this.#asker = new Asker(ask, {
-      onStateChange: () => {
-        this.#rebuildRows();
-        this.#ui.requestRender();
+    this.#asker = new Asker(
+      ask,
+      {
+        onStateChange: () => {
+          this.#rebuildRows();
+          this.#ui.requestRender();
+        },
+        onDelta: () => this.#ui.requestRender(),
       },
-      onDelta: () => this.#ui.requestRender(),
-    });
+      (p) => this.#env.readText(path.resolve(this.#env.cwd, p)),
+    );
     this.#editor = new Editor(
       () => ({
         file: this.#current.file,

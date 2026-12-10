@@ -26,6 +26,7 @@ function rejectAsk(): AskModel {
 /**
  * Env stub for tests that never press `o`; every method throws so an
  * accidental editor flow fails loudly instead of silently passing.
+ * `readText` instead serves path-keyed content so ask tests read real source.
  */
 function stubEnv(): ViewerEnv {
   return {
@@ -36,9 +37,12 @@ function stubEnv(): ViewerEnv {
     editorCommand: () => {
       throw new Error("not expected in this test");
     },
-    readText: () => {
-      throw new Error("not expected in this test");
-    },
+    readText: async (p) =>
+      p === "/repo/a.ts"
+        ? "alpha\nbeta"
+        : p === "/repo/b.ts"
+          ? "gamma\ndelta"
+          : undefined,
     editInEditor: () => {
       throw new Error("not expected in this test");
     },
@@ -662,7 +666,7 @@ describe("ask the model", () => {
     v.viewer.handleInput("\r");
     await drainUntil(() => calls.length === 1);
     expect(calls[0]!.prompt).toBe(
-      "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: what does this do?\n",
+      "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: what does this do?\n\na.ts (current content, line numbers prepended):\n1 | alpha\n2 | beta\n",
     );
 
     const out = v.viewer.render(80);

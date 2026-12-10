@@ -33,7 +33,11 @@ function makeAsker() {
     calls.push({ prompt, signal, deltas: onTextDelta, resolve, reject });
     return promise;
   };
-  const asker = new Asker(ask, { onStateChange: () => {}, onDelta: () => {} });
+  const asker = new Asker(
+    ask,
+    { onStateChange: () => {}, onDelta: () => {} },
+    async () => "alpha\nbeta",
+  );
   return { asker, calls };
 }
 
@@ -335,6 +339,7 @@ describe("Editor.open", () => {
     };
     const { asker, calls } = makeAsker();
     asker.ask("f.ts", annotated, "why?");
+    await drainUntil(() => calls.length === 1);
     let onDisk = "one\nbeta\n";
     const env = stubEnv({
       editorCommand: () => "ed",
@@ -348,7 +353,7 @@ describe("Editor.open", () => {
     const { editor, applications, removed } = makeEditor(current, asker, env);
 
     await editor.open();
-    await Promise.resolve();
+    await drainUntil(() => calls.length === 1);
 
     expect(calls[0]!.signal.aborted).toBe(true);
     expect(removed()).toBe(1);
@@ -366,6 +371,7 @@ describe("Editor.open", () => {
     };
     const { asker, calls } = makeAsker();
     asker.ask("f.ts", annotated, "why?");
+    await drainUntil(() => calls.length === 1);
     const recaptureGate = Promise.withResolvers<DiffFile[]>();
     let recaptureCalled = false;
     let onDisk = "one\ntwo\nthree\n";

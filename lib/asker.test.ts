@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { Asker, type AskModel } from "./asker";
+import { Asker, type AskModel, type ReadSource } from "./asker";
 import { add } from "./test-fixtures";
 
 type AskCall = {
@@ -31,17 +31,24 @@ async function drainUntil(check: () => boolean): Promise<void> {
   expect(check()).toBe(true);
 }
 
-function makeAsker(ask: AskModel) {
+function makeAsker(
+  ask: AskModel,
+  readSource: ReadSource = async () => "alpha\nbeta",
+) {
   let stateChanges = 0;
   let deltas = 0;
-  const asker = new Asker(ask, {
-    onStateChange: () => {
-      stateChanges++;
+  const asker = new Asker(
+    ask,
+    {
+      onStateChange: () => {
+        stateChanges++;
+      },
+      onDelta: () => {
+        deltas++;
+      },
     },
-    onDelta: () => {
-      deltas++;
-    },
-  });
+    readSource,
+  );
   return { asker, stateChanges: () => stateChanges, deltas: () => deltas };
 }
 
@@ -59,7 +66,7 @@ describe("Asker", () => {
 
     await drainUntil(() => calls.length === 1);
     expect(calls[0]!.prompt).toBe(
-      "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: why?\n",
+      "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: why?\n\na.ts (current content, line numbers prepended):\n1 | alpha\n2 | beta\n",
     );
   });
 
@@ -155,6 +162,47 @@ describe("Asker", () => {
       question: "why?",
       error: "model returned an empty answer",
     });
+  });
+
+  test("an unreadable source fails the ask without calling the model", async () => {
+    const { ask, calls } = makeAskQueue();
+    const { asker } = makeAsker(ask, async () => undefined);
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+    await drainUntil(() => line.qa?.status === "failed");
+
+    expect(line.qa).toEqual({
+      status: "failed",
+      question: "why?",
+      error: "could not read a.ts",
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a throwing readSource fails the ask and does not poison the chain", async () => {
+    const { ask, calls } = makeAskQueue();
+    let fail = true;
+    const { asker } = makeAsker(ask, () => {
+      if (fail) throw new Error("disk exploded");
+      return Promise.resolve("alpha\nbeta");
+    });
+    const line = add("alpha", 1);
+
+    asker.ask("a.ts", line, "why?");
+    await drainUntil(() => line.qa?.status === "failed");
+
+    expect(line.qa).toEqual({
+      status: "failed",
+      question: "why?",
+      error: "could not read a.ts",
+    });
+
+    fail = false;
+    const line2 = add("beta", 2);
+    asker.ask("a.ts", line2, "next?");
+    await drainUntil(() => calls.length === 1);
+    expect(calls[0]!.prompt).toContain("2 | beta");
   });
 
   test("re-asking the same line ignores stale deltas and resolve", async () => {
