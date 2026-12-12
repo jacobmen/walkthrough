@@ -14,7 +14,6 @@ import {
   sliceColumns,
   truncate,
   visibleWidth,
-  wrap,
 } from "@oh-my-pi/pi-tui/text/width";
 
 import { Asker, type AskModel } from "./asker";
@@ -33,27 +32,12 @@ import {
   type CursorRow,
   gutterWidths,
   moveCursor,
+  qaContent,
   restoredCursor,
   type Row,
   scrollIntoView,
 } from "./review-model";
 import { TextInputPopup } from "./text-input-popup";
-
-function wrapBeside(
-  prefix: string,
-  content: string,
-  width: number,
-  continuation?: string,
-): string[] {
-  const prefixWidth = visibleWidth(prefix);
-  const next = continuation ?? " ".repeat(prefixWidth);
-  const rows = wrap(
-    content,
-    Math.max(1, width - Math.max(prefixWidth, visibleWidth(next))),
-  );
-  if (rows.length === 0) return [prefix];
-  return rows.map((row, index) => `${index === 0 ? prefix : next}${row}`);
-}
 
 const ANNOTATION_MARKER = "●";
 
@@ -155,7 +139,10 @@ export class WalkthroughViewer implements ExtensionRows {
           this.#rebuildRows();
           this.#ui.requestRender();
         },
-        onDelta: () => this.#ui.requestRender(),
+        onDelta: () => {
+          this.#rebuildRows();
+          this.#ui.requestRender();
+        },
       },
       (p) => this.#env.readText(path.resolve(this.#env.cwd, p)),
     );
@@ -394,8 +381,7 @@ export class WalkthroughViewer implements ExtensionRows {
     const cursorRow = cursorEntry?.row;
     for (const row of fileRows.slice(entry.scrollOffset, end)) {
       if (row.kind === "qa") {
-        const budget = Math.max(0, terminalRows - rows.length);
-        rows.push(...this.#renderQaRow(row, width, maxOld, maxNew, budget));
+        rows.push(this.#renderQaRow(row, width, maxOld, maxNew));
       } else {
         rows.push(
           this.#renderRow(row, row === cursorRow, width, maxOld, maxNew),
@@ -542,8 +528,7 @@ export class WalkthroughViewer implements ExtensionRows {
     width: number,
     maxOld: number,
     maxNew: number,
-    budget: number,
-  ): string[] {
+  ): string {
     const theme = this.#theme;
     const qa = row.qa;
     const tone =
@@ -552,19 +537,12 @@ export class WalkthroughViewer implements ExtensionRows {
         : qa.status === "answered"
           ? "accent"
           : "error";
-    const content = qa.status === "failed" ? `error: ${qa.error}` : qa.text;
+    const lines = displayLines(qaContent(qa));
     const gutter = " ".repeat(maxOld + 1 + maxNew);
-    const prefix = `${gutter} ${theme.fg(tone, "?")} `;
-    const continuation = `${gutter}   `;
-    const wrapped = displayLines(content).flatMap((line, index) =>
-      wrapBeside(
-        index === 0 ? prefix : continuation,
-        theme.fg(tone, line),
-        width,
-        continuation,
-      ),
-    );
-    return wrapped.slice(0, Math.max(0, budget));
+    const prefix =
+      row.part === 0 ? `${gutter} ${theme.fg(tone, "?")} ` : `${gutter}   `;
+    const text = prefix + theme.fg(tone, lines[row.part] ?? "");
+    return visibleWidth(text) > width ? truncate(text, width) : text;
   }
 
   #moveCursor(delta: number): void {

@@ -627,32 +627,32 @@ describe("annotate popup", () => {
   });
 });
 
-describe("ask the model", () => {
-  type AskCall = {
-    prompt: string;
-    signal: AbortSignal;
-    deltas: (text: string) => void;
-    resolve: (reply: string) => void;
-    reject: (error: Error) => void;
+type AskCall = {
+  prompt: string;
+  signal: AbortSignal;
+  deltas: (text: string) => void;
+  resolve: (reply: string) => void;
+  reject: (error: Error) => void;
+};
+
+/** Fake ask model: queued calls the test drives by hand. */
+function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
+  const calls: AskCall[] = [];
+  const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    calls.push({ prompt, signal, deltas: onTextDelta, resolve, reject });
+    return promise;
   };
+  return { ask, calls };
+}
 
-  /** Fake ask model: queued calls the test drives by hand. */
-  function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
-    const calls: AskCall[] = [];
-    const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
-      const { promise, resolve, reject } = Promise.withResolvers<string>();
-      calls.push({ prompt, signal, deltas: onTextDelta, resolve, reject });
-      return promise;
-    };
-    return { ask, calls };
-  }
+function askLine(viewer: WalkthroughViewer, question: string): void {
+  viewer.handleInput("e");
+  for (const ch of question) viewer.handleInput(ch);
+  viewer.handleInput("\r");
+}
 
-  function askLine(viewer: WalkthroughViewer, question: string): void {
-    viewer.handleInput("e");
-    for (const ch of question) viewer.handleInput(ch);
-    viewer.handleInput("\r");
-  }
-
+describe("ask the model", () => {
   test("e opens the popup; submit closes it and queues the ask with the exact prompt", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
@@ -718,7 +718,7 @@ describe("ask the model", () => {
     expect(out[qaAt]!.trimStart().startsWith("?")).toBe(true);
   });
 
-  test("answered QA rows wrap beside the answer column", async () => {
+  test("a long single-line answer renders as one qa row cut to width", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
     askLine(v.viewer, "why?");
@@ -731,25 +731,12 @@ describe("ask the model", () => {
     );
 
     const out = v.viewer.render(80);
-    const firstAt = out.findIndex((row) => row.startsWith("   ? tok0"));
-    expect(firstAt).toBeGreaterThan(-1);
-
-    const rows: string[] = [];
-    for (let i = firstAt; i < out.length; i++) {
-      const row = out[i]!;
-      if (i > firstAt && !row.startsWith("     tok")) break;
-      rows.push(row);
-    }
-
-    // The answer exceeds the width, so it spans more than one row.
-    expect(rows.length).toBeGreaterThan(1);
-    // First row: gutter + "? " prefix, answer starts at column 5.
-    expect(rows[0]!.startsWith("   ? tok0")).toBe(true);
-    // Continuation rows: leading blanks match the first row's answer column.
-    for (const row of rows.slice(1)) {
-      expect(row.startsWith("     ")).toBe(true);
-      expect(row[5]).not.toBe(" ");
-    }
+    const qaRows = out.filter(
+      (row) => row.startsWith("   ? ") || row.startsWith("     "),
+    );
+    expect(qaRows.length).toBe(1);
+    expect(visibleWidth(qaRows[0]!)).toBeLessThanOrEqual(80);
+    expect(qaRows[0]!.startsWith("   ? tok0")).toBe(true);
   });
 
   test("multi-line answers render one row per answer line", async () => {
@@ -851,6 +838,92 @@ describe("ask the model", () => {
 
     expect(v.doneCalls()).toBe(1);
     expect(calls[0]!.signal.aborted).toBe(true);
+  });
+});
+
+describe("qa answers and the viewport", () => {
+  function makeViewportViewer(ask: AskModel, lineCount: number) {
+    const lines = Array.from({ length: lineCount }, (_, i) =>
+      add(`added line ${i + 1}`, i + 1),
+    );
+    const files: NonEmpty<DiffFile> = [
+      textFile("big.ts", [{ header: `@@ -0,0 +1,${lineCount} @@`, lines }]),
+    ];
+    const { ui } = fakeUi(12);
+    const env: ViewerEnv = {
+      ...stubEnv(),
+      readText: async () => lines.map((line) => line.content).join("\n"),
+    };
+    const viewer = new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      ask,
+      env,
+    );
+    return { viewer, lines };
+  }
+
+  test("answer rows cannot push rows past the screen", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewportViewer(ask, 10);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    const answer = Array.from({ length: 6 }, (_, i) => `bullet ${i + 1}`).join(
+      "\n",
+    );
+    calls[0]!.resolve(answer);
+    await drainUntil(() =>
+      v.viewer.render(80).some((row) => row.includes("bullet 1")),
+    );
+
+    const out = v.viewer.render(80);
+    expect(out.length).toBeLessThanOrEqual(12);
+    expect(out.some((row) => row.includes("bullet 1"))).toBe(true);
+  });
+
+  test("cursor below an answer is visible after j", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewportViewer(ask, 10);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    const answer = Array.from({ length: 6 }, (_, i) => `bullet ${i + 1}`).join(
+      "\n",
+    );
+    calls[0]!.resolve(answer);
+    await drainUntil(() =>
+      v.viewer.render(80).some((row) => row.includes("bullet 1")),
+    );
+
+    for (let i = 0; i < 6; i++) v.viewer.handleInput("j");
+    const out = v.viewer.render(80);
+    expect(out.length).toBeLessThanOrEqual(12);
+    expect(out.slice(0, 12).some((row) => row.includes("added line 6"))).toBe(
+      true,
+    );
+  });
+
+  test("cursor can jump past a screen-filling answer", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewportViewer(ask, 10);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    const answer = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join(
+      "\n",
+    );
+    calls[0]!.resolve(answer);
+    await drainUntil(() =>
+      v.viewer.render(80).some((row) => row.includes("line 1")),
+    );
+
+    v.viewer.handleInput("G");
+    const out = v.viewer.render(80);
+    expect(out.length).toBeLessThanOrEqual(12);
+    expect(out.some((row) => row.includes("added line 10"))).toBe(true);
   });
 });
 
