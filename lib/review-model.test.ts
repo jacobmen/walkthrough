@@ -277,39 +277,7 @@ describe("qa rows", () => {
       { kind: "hunkHeader", header: "@@" },
       { kind: "diffLine", line },
       { kind: "annotation", text: "note" },
-      { kind: "qa", qa, part: 0 },
-    ]);
-  });
-
-  test("an empty answer still yields one part-0 qa row", () => {
-    const line = add("x", 1);
-    line.qa = { status: "asking", question: "q", text: "" };
-
-    const { rows } = buildRows(
-      textFile("a.ts", [{ header: "@@", lines: [line] }]),
-    );
-
-    expect(rows).toEqual([
-      { kind: "hunkHeader", header: "@@" },
-      { kind: "diffLine", line },
-      { kind: "qa", qa: line.qa, part: 0 },
-    ]);
-  });
-
-  test("a multi-line answer yields one qa row per display line with sequential parts", () => {
-    const line = add("x", 1);
-    line.qa = { status: "answered", question: "q", text: "a\nb\nc" };
-
-    const { rows } = buildRows(
-      textFile("a.ts", [{ header: "@@", lines: [line] }]),
-    );
-
-    expect(rows).toEqual([
-      { kind: "hunkHeader", header: "@@" },
-      { kind: "diffLine", line },
-      { kind: "qa", qa: line.qa, part: 0 },
-      { kind: "qa", qa: line.qa, part: 1 },
-      { kind: "qa", qa: line.qa, part: 2 },
+      { kind: "qa", qa },
     ]);
   });
 

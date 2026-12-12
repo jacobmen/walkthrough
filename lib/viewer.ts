@@ -17,7 +17,7 @@ import {
 } from "@oh-my-pi/pi-tui/text/width";
 
 import { Asker, type AskModel } from "./asker";
-import { type DiffFile, diffLineNumber } from "./diff";
+import { type DiffFile, diffLineNumber, type LineQa } from "./diff";
 import { type EditApplication, Editor, type ViewerEnv } from "./editor";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import { command, type Keymap, KeyTrie, prefix } from "./keymap";
@@ -32,7 +32,6 @@ import {
   type CursorRow,
   gutterWidths,
   moveCursor,
-  qaContent,
   restoredCursor,
   type Row,
   scrollIntoView,
@@ -74,6 +73,39 @@ function rotate(entries: NonEmpty<Entry>, direction: 1 | -1): NonEmpty<Entry> {
 type BindingSpec =
   | { key: KeyId; label: string; description: string; run: () => void }
   | { key: KeyId; label: string; description: string; children: Keymap };
+
+/** One renderable screen line. */
+type ViewLine =
+  | { kind: "qaLead"; qa: LineQa; text: string }
+  | { kind: "qaMore"; qa: LineQa; text: string }
+  | { kind: "row"; row: Exclude<Row, { kind: "qa" }> };
+
+function expandView(rows: readonly Row[]): {
+  lines: ViewLine[];
+  starts: number[];
+} {
+  const lines: ViewLine[] = [];
+  const starts: number[] = [];
+
+  for (const row of rows) {
+    starts.push(lines.length);
+
+    if (row.kind === "qa") {
+      const content = row.qa.status === "failed" ? row.qa.error : row.qa.text;
+      displayLines(content).forEach((text, index) => {
+        lines.push({
+          kind: index === 0 ? "qaLead" : "qaMore",
+          qa: row.qa,
+          text,
+        });
+      });
+    } else {
+      lines.push({ kind: "row", row });
+    }
+  }
+
+  return { lines, starts };
+}
 
 function helpEntries(bindings: readonly BindingSpec[]): HelpEntry[] {
   const entries: HelpEntry[] = [];
@@ -367,25 +399,32 @@ export class WalkthroughViewer implements ExtensionRows {
 
     const entry = this.#current;
     const { rows: fileRows, cursorRows } = entry;
+    const view = expandView(fileRows);
 
     const cursorEntry = cursorRows[entry.cursor];
     entry.scrollOffset = scrollIntoView(
       entry.scrollOffset,
-      cursorEntry?.rowIndex ?? 0,
+      cursorEntry === undefined ? 0 : (view.starts[cursorEntry.rowIndex] ?? 0),
       bodyRows,
     );
 
     const { maxOld, maxNew } = gutterWidths(fileRows);
 
-    const end = Math.min(fileRows.length, entry.scrollOffset + bodyRows);
+    const end = Math.min(view.lines.length, entry.scrollOffset + bodyRows);
     const cursorRow = cursorEntry?.row;
-    for (const row of fileRows.slice(entry.scrollOffset, end)) {
-      if (row.kind === "qa") {
-        rows.push(this.#renderQaRow(row, width, maxOld, maxNew));
-      } else {
+    for (const line of view.lines.slice(entry.scrollOffset, end)) {
+      if (line.kind === "row") {
         rows.push(
-          this.#renderRow(row, row === cursorRow, width, maxOld, maxNew),
+          this.#renderRow(
+            line.row,
+            line.row === cursorRow,
+            width,
+            maxOld,
+            maxNew,
+          ),
         );
+      } else {
+        rows.push(this.#renderQaLine(line, width, maxOld, maxNew));
       }
     }
 
@@ -523,25 +562,24 @@ export class WalkthroughViewer implements ExtensionRows {
     return lineText;
   }
 
-  #renderQaRow(
-    row: Extract<Row, { kind: "qa" }>,
+  #renderQaLine(
+    line: { kind: "qaLead" | "qaMore"; qa: LineQa; text: string },
     width: number,
     maxOld: number,
     maxNew: number,
   ): string {
     const theme = this.#theme;
-    const qa = row.qa;
     const tone =
-      qa.status === "asking"
+      line.qa.status === "asking"
         ? "muted"
-        : qa.status === "answered"
+        : line.qa.status === "answered"
           ? "accent"
           : "error";
-    const lines = displayLines(qaContent(qa));
+    const label =
+      line.qa.status === "failed" && line.kind === "qaLead" ? "error: " : "";
     const gutter = " ".repeat(maxOld + 1 + maxNew);
-    const prefix =
-      row.part === 0 ? `${gutter} ${theme.fg(tone, "?")} ` : `${gutter}   `;
-    const text = prefix + theme.fg(tone, lines[row.part] ?? "");
+    const lead = line.kind === "qaLead" ? `${theme.fg(tone, "?")} ` : "  ";
+    const text = `${gutter} ${lead}${theme.fg(tone, label + line.text)}`;
     return visibleWidth(text) > width ? truncate(text, width) : text;
   }
 

@@ -1,18 +1,11 @@
-import { displayLines } from "@oh-my-pi/pi-tui/text/sanitize";
-
 import type { DiffFile, DiffLine, LineQa } from "./diff";
-
-/** The text a qa row renders: the answer, or the error for failed asks. */
-export function qaContent(qa: LineQa): string {
-  return qa.status === "failed" ? `error: ${qa.error}` : qa.text;
-}
 
 export type Row =
   | { kind: "placeholder" }
   | { kind: "hunkHeader"; header: string }
   | { kind: "diffLine"; line: DiffLine }
   | { kind: "annotation"; text: string }
-  | { kind: "qa"; qa: LineQa; part: number };
+  | { kind: "qa"; qa: LineQa };
 
 /** Cursor-navigable row: its position in `rows` plus the diffLine row itself. */
 export type CursorRow = {
@@ -36,9 +29,7 @@ export function buildRows(file: DiffFile): {
           rows.push({ kind: "annotation", text: line.comment });
         }
         if (line.qa !== undefined) {
-          for (const [part] of displayLines(qaContent(line.qa)).entries()) {
-            rows.push({ kind: "qa", qa: line.qa, part });
-          }
+          rows.push({ kind: "qa", qa: line.qa });
         }
       }
     }
