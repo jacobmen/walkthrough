@@ -10,13 +10,13 @@ import {
 
 describe("stripAnsi", () => {
   test("removes CSI, OSC, and single-char escapes; keeps text", () => {
-    expect(stripAnsi("a\x1b[31mred\x1b[0mb")).toBe("aredb");
-    expect(stripAnsi("\x1b[H\x1b[2Jtop")).toBe("top");
-    expect(stripAnsi("a\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\b")).toBe(
+    expect(stripAnsi("a\u001b[31mred\u001b[0mb")).toBe("aredb");
+    expect(stripAnsi("\x1B[H\x1B[2Jtop")).toBe("top");
+    expect(stripAnsi("a\x1B]8;;http://x\x1B\\link\x1B]8;;\x1B\\b")).toBe(
       "alinkb",
     );
-    expect(stripAnsi("keep\x1b7me")).toBe("keepme");
-    expect(stripAnsi("charset \x1b(Bmarker")).toBe("charset marker");
+    expect(stripAnsi("keep\x1B7me")).toBe("keepme");
+    expect(stripAnsi("charset \x1B(Bmarker")).toBe("charset marker");
   });
 
   test("plain text passes through", () => {
@@ -26,19 +26,23 @@ describe("stripAnsi", () => {
 
 describe("stripAnsiIncremental", () => {
   test("carries a partial escape across chunks", () => {
-    const first = stripAnsiIncremental("hello \x1b[3", "");
-    expect(first).toEqual({ stripped: "hello ", carry: "\x1b[3" });
+    const first = stripAnsiIncremental("hello \x1B[3", "");
+
+    expect(first).toEqual({ stripped: "hello ", carry: "\x1B[3" });
 
     const second = stripAnsiIncremental("1m world", first.carry);
+
     expect(second.stripped).toBe(" world");
     expect(second.carry).toBe("");
   });
 
   test("holds an unterminated OSC and releases it on the terminator", () => {
-    const first = stripAnsiIncremental("a\x1b]8;;http://x", "");
-    expect(first).toEqual({ stripped: "a", carry: "\x1b]8;;http://x" });
+    const first = stripAnsiIncremental("a\x1B]8;;http://x", "");
 
-    const second = stripAnsiIncremental("p\x07b", first.carry);
+    expect(first).toEqual({ stripped: "a", carry: "\x1B]8;;http://x" });
+
+    const second = stripAnsiIncremental("p\u0007b", first.carry);
+
     // "p" completes the OSC URL; only "b" after the BEL is stripped text.
     expect(second.stripped).toBe("b");
     expect(second.carry).toBe("");
@@ -70,18 +74,24 @@ describe("StreamBuffer", () => {
     const stream = new StreamBuffer();
     stream.push("other");
     const [first, second] = await Promise.all([
-      stream.waitFor("missing", 30).catch((e: Error) => e),
-      stream.waitFor("missing", 30).catch((e: Error) => e.message),
+      stream.waitFor("missing", 30).catch((error: unknown) => error),
+      stream
+        .waitFor("missing", 30)
+        .catch((error: unknown) => (error as Error).message),
     ]);
+
     expect(first).toBeInstanceOf(Error);
     expect(second).toContain('waiting for "missing"');
   });
 
-  test("carried partial escape counts toward the text only when complete", async () => {
+  test("carried partial escape counts toward the text only when complete", () => {
     const stream = new StreamBuffer();
-    stream.push("part\x1b[3");
-    expect(stream.text).toBe("part\x1b[3");
+    stream.push("part\x1B[3");
+
+    expect(stream.text).toBe("part\u001b[3");
+
     stream.push("8m done");
+
     expect(stream.text).toBe("part done");
   });
 });
@@ -89,18 +99,20 @@ describe("StreamBuffer", () => {
 describe("lastFrame", () => {
   test("returns content after the last cursor-home, trailing blanks trimmed", () => {
     const raw =
-      "stale\x1b[Hframe one\x1b[31m!\x1b[0m\nnext\n\n\x1b[Hfresh screen\nrow two\n\n\n";
+      "stale\x1B[Hframe one\x1B[31m!\x1B[0m\nnext\n\n\x1B[Hfresh screen\nrow two\n\n\n";
+
     expect(lastFrame(raw, 40)).toEqual(["fresh screen", "row two"]);
   });
 
   test("accepts 1;1 home form and caps to rows", () => {
     const lines = Array.from({ length: 10 }, (_, i) => `l${i}`);
-    const raw = "\x1b[1;1H" + lines.join("\n") + "\n";
+    const raw = `\x1B[1;1H${lines.join("\n")}\n`;
+
     expect(lastFrame(raw, 3)).toEqual(["l7", "l8", "l9"]);
   });
 
   test("no home sequence → whole stripped stream", () => {
-    expect(lastFrame("plain \x1b[1mtext\x1b[0m\n", 10)).toEqual(["plain text"]);
+    expect(lastFrame("plain \x1B[1mtext\x1B[0m\n", 10)).toEqual(["plain text"]);
   });
 });
 
@@ -112,6 +124,7 @@ describe("validateSteps", () => {
       { wait: "done" },
       { keys: "y", delayMs: 5, timeoutMs: 100 },
     ]);
+
     expect(steps).toHaveLength(4);
   });
 
@@ -144,8 +157,8 @@ describe("validateSteps", () => {
 });
 
 // The pty integration runs through the CLI in a subprocess: each invocation
-// owns exactly one Bun.Terminal session, and these tests keep the test
-// process itself pty-free.
+// Owns exactly one Bun.Terminal session, and these tests keep the test
+// Process itself pty-free.
 describe("CLI end to end", () => {
   test("drives bash through the pty and reports the screen", async () => {
     const steps = [
@@ -157,7 +170,7 @@ describe("CLI end to end", () => {
     const proc = Bun.spawn(
       [
         process.execPath,
-        import.meta.dir + "/omp-pty.ts",
+        `${import.meta.dir}/omp-pty.ts`,
         "--steps-json",
         JSON.stringify(steps),
         "--end-keys",
@@ -175,7 +188,10 @@ describe("CLI end to end", () => {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    if (exitCode !== 0) console.error("CLI stderr:", stderr);
+    if (exitCode !== 0) {
+      console.error("CLI stderr:", stderr);
+    }
+
     expect(exitCode).toBe(0);
     expect(stdout).toContain("got:hi");
   }, 20_000);
@@ -184,7 +200,7 @@ describe("CLI end to end", () => {
     const proc = Bun.spawn(
       [
         process.execPath,
-        import.meta.dir + "/omp-pty.ts",
+        `${import.meta.dir}/omp-pty.ts`,
         "--cwd",
         "/tmp",
         "--cols",
@@ -208,7 +224,10 @@ describe("CLI end to end", () => {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    if (exitCode !== 0) console.error("CLI stderr:", stderr);
+    if (exitCode !== 0) {
+      console.error("CLI stderr:", stderr);
+    }
+
     expect(exitCode).toBe(0);
     expect(stdout).toContain("cols=77 rows=23");
     expect(stdout).toContain("term=xterm-256color");
@@ -219,7 +238,7 @@ describe("CLI end to end", () => {
     const proc = Bun.spawn(
       [
         process.execPath,
-        import.meta.dir + "/omp-pty.ts",
+        `${import.meta.dir}/omp-pty.ts`,
         "--steps-json",
         JSON.stringify([{ wait: "never-appears", timeoutMs: 100 }]),
         "--end-keys",
@@ -235,7 +254,10 @@ describe("CLI end to end", () => {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    if (exitCode !== 1) console.error("CLI stderr:", stderr);
+    if (exitCode !== 1) {
+      console.error("CLI stderr:", stderr);
+    }
+
     expect(exitCode).toBe(1);
     expect(stderr).toContain("FAILED: step 0");
   }, 20_000);

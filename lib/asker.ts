@@ -1,4 +1,4 @@
-import { type DiffLine, type LineQa } from "./diff";
+import type { DiffLine, LineQa } from "./diff";
 import { buildQuestionPrompt } from "./prompt";
 
 export type ReadSource = (path: string) => Promise<string | undefined>;
@@ -9,10 +9,10 @@ export type AskModel = (options: {
   onTextDelta: (delta: string) => void;
 }) => Promise<string>;
 
-type PendingAsk = {
+interface PendingAsk {
   line: DiffLine;
   state: Extract<LineQa, { status: "asking" }>;
-};
+}
 
 export class Asker {
   readonly #ask: AskModel;
@@ -44,13 +44,15 @@ export class Asker {
 
     this.#handlers.onStateChange();
 
-    this.#chain = this.#chain.then(async () => {
-      const source = await Promise.resolve()
-        .then(() => this.#readSource(path))
-        .catch(() => undefined);
+    this.#chain = (async () => {
+      await this.#chain;
+
+      const source = await this.#tryReadSource(path);
 
       const live = this.#pending.get(controller);
-      if (!live || live.line.qa !== state) return;
+      if (!live || live.line.qa !== state) {
+        return;
+      }
 
       if (source === undefined) {
         live.line.qa = {
@@ -67,17 +69,30 @@ export class Asker {
         controller,
         buildQuestionPrompt(path, line, question, source),
       );
-    });
+    })();
+  }
+
+  /** Swallows read errors so an unreadable source fails the ask, not the chain. */
+  async #tryReadSource(path: string): Promise<string | undefined> {
+    try {
+      return await this.#readSource(path);
+    } catch {
+      return undefined;
+    }
   }
 
   abortPending(): void {
-    for (const controller of this.#pending.keys()) controller.abort();
+    for (const controller of this.#pending.keys()) {
+      controller.abort();
+    }
   }
 
   /** Points an in-flight ask at the line's new position after an edit. */
   retarget(oldLine: DiffLine, newLine: DiffLine): void {
     for (const entry of this.#pending.values()) {
-      if (entry.line !== oldLine) continue;
+      if (entry.line !== oldLine) {
+        continue;
+      }
       entry.line = newLine;
       newLine.qa = entry.state;
     }
@@ -86,7 +101,9 @@ export class Asker {
   /** Aborts every in-flight ask attached to a dropped line. */
   abortFor(line: DiffLine): void {
     for (const [controller, entry] of this.#pending) {
-      if (entry.line !== line) continue;
+      if (entry.line !== line) {
+        continue;
+      }
       controller.abort();
       this.#pending.delete(controller);
     }
@@ -94,7 +111,9 @@ export class Asker {
 
   async #runAsk(controller: AbortController, prompt: string): Promise<void> {
     const entry = this.#pending.get(controller);
-    if (!entry) return;
+    if (!entry) {
+      return;
+    }
     const { state } = entry;
 
     try {
@@ -103,14 +122,18 @@ export class Asker {
         signal: controller.signal,
         onTextDelta: (delta) => {
           const live = this.#pending.get(controller);
-          if (!live || live.line.qa !== state) return;
+          if (!live || live.line.qa !== state) {
+            return;
+          }
           state.text += delta;
           this.#handlers.onDelta();
         },
       });
 
       const live = this.#pending.get(controller);
-      if (!live || live.line.qa !== state) return;
+      if (!live || live.line.qa !== state) {
+        return;
+      }
 
       const trimmed = reply.trim();
       live.line.qa =
@@ -121,14 +144,16 @@ export class Asker {
               error: "model returned an empty answer",
             }
           : { status: "answered", question: state.question, text: trimmed };
-    } catch (err) {
+    } catch (error) {
       const live = this.#pending.get(controller);
-      if (!live || controller.signal.aborted || live.line.qa !== state) return;
+      if (!live || controller.signal.aborted || live.line.qa !== state) {
+        return;
+      }
 
       live.line.qa = {
         status: "failed",
         question: state.question,
-        error: err instanceof Error ? err.message : String(err),
+        error: error instanceof Error ? error.message : String(error),
       };
     } finally {
       this.#pending.delete(controller);

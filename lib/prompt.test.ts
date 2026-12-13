@@ -167,13 +167,22 @@ describe("numberedSource", () => {
 
     expect(out).toContain("25 | l25");
 
-    const above = out.match(/… (\d+) lines above omitted …/);
-    const below = out.match(/… (\d+) lines below omitted …/);
+    const above = /… (?<above>\d+) lines above omitted …/u.exec(out);
+    const below = /… (?<below>\d+) lines below omitted …/u.exec(out);
+
     expect(above).not.toBeNull();
     expect(below).not.toBeNull();
-    expect(above![1]).toBe(below![1]);
+
+    const aboveLine = above?.groups?.["above"];
+    const belowLine = below?.groups?.["below"];
+
+    expect(aboveLine).toBeDefined();
+    expect(belowLine).toBeDefined();
+
+    expect(aboveLine).toBe(belowLine);
 
     const markerLen = above![0].length + 1 + below![0].length + 1;
+
     expect(out.length - markerLen).toBeLessThanOrEqual(200);
   });
 
@@ -184,7 +193,7 @@ describe("numberedSource", () => {
     const out = numberedSource(content, 49, 100);
 
     expect(out).toContain("50 | l50");
-    expect(out).toMatch(/… \d+ lines above omitted …/);
+    expect(out).toMatch(/… \d+ lines above omitted …/u);
     expect(out).not.toContain("lines below omitted");
   });
 

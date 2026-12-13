@@ -40,7 +40,8 @@ export function diffLineNumber(line: DiffLine): number {
 }
 
 export interface DiffHunk {
-  header: string; // raw "@@ -10,5 +10,6 @@" text
+  // Raw "@@ -10,5 +10,6 @@" text
+  header: string;
   lines: DiffLine[];
 }
 
@@ -112,21 +113,25 @@ export async function captureDiff(
   );
   if (untracked.code === 0) {
     for (const gitPath of untracked.stdout.split("\0")) {
-      if (!gitPath) continue;
-      const abs = path.resolve(root, gitPath);
-      let content: string;
-      try {
-        const file = Bun.file(abs);
-        const head = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
-        if (head.includes(0)) continue; // TODO: see if there's a better way to determine binary or not
-        content = await file.text();
-      } catch {
-        continue; // unreadable — skip
+      if (!gitPath) {
+        continue;
+      }
+      // Deliberately sequential: the binary-skip short-circuits before
+      // reading full file text.
+      // eslint-disable-next-line no-await-in-loop
+      const content = await readUntrackedText(path.resolve(root, gitPath));
+      if (content === null) {
+        continue;
       }
 
       const lines = content.split("\n");
-      if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-      if (lines.length === 0) continue; // empty new file — nothing to review
+      if (lines.length > 0 && lines.at(-1) === "") {
+        lines.pop();
+      }
+      // Empty new file — nothing to review
+      if (lines.length === 0) {
+        continue;
+      }
       const diffLines: DiffLine[] = lines.map((lineContent, i) => ({
         kind: "add",
         content: lineContent,
@@ -146,13 +151,31 @@ export async function captureDiff(
   return files;
 }
 
+/** Full text of a new file, or null when it is binary or unreadable. */
+async function readUntrackedText(abs: string): Promise<string | null> {
+  try {
+    const file = Bun.file(abs);
+    const head = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
+    // Binary heuristic: NUL byte in the first 8 KiB (same as git).
+    if (head.includes(0)) {
+      return null;
+    }
+    return await file.text();
+  } catch {
+    // Unreadable — skip
+    return null;
+  }
+}
+
 function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
   const files: DiffFile[] = [];
   let file: PendingFile | null = null;
   let hunk: HunkState | null = null;
 
-  const finish = () => {
-    if (!file) return;
+  function finish() {
+    if (!file) {
+      return;
+    }
     const gitPath =
       file.newPath && file.newPath !== "/dev/null"
         ? file.newPath
@@ -169,11 +192,11 @@ function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
           hunks: file.hunks,
         });
       }
-      // else: mode-only or empty change — skip
+      // Else: mode-only or empty change — skip
     }
     file = null;
     hunk = null;
-  };
+  }
 
   for (const raw of text.split("\n")) {
     if (raw.startsWith("diff --git ")) {
@@ -189,7 +212,9 @@ function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
       };
       continue;
     }
-    if (!file) continue;
+    if (!file) {
+      continue;
+    }
 
     if (raw.startsWith("@@ ")) {
       const parsed = parseHunkHeader(raw);
@@ -214,8 +239,11 @@ function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
       hunk &&
       (hunk.oldLeft > 0 || hunk.newLeft > 0 || raw.startsWith("\\"))
     ) {
-      if (raw.startsWith("\\")) continue; // "\ No newline at end of file"
-      const marker = raw[0];
+      // "\ No newline at end of file"
+      if (raw.startsWith("\\")) {
+        continue;
+      }
+      const [marker] = raw;
       if (marker === "+") {
         hunk.lines.push({
           kind: "add",
@@ -244,34 +272,39 @@ function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
         hunk.oldLeft--;
         hunk.newLeft--;
       } else if (raw !== "") {
-        hunk = null; // unexpected — leave hunk-consumption mode
+        // Unexpected — leave hunk-consumption mode
+        hunk = null;
       }
       continue;
     }
 
     // File metadata.
-    if (raw.startsWith("new file mode")) {
-      file.status = "new";
-    } else if (raw.startsWith("deleted file mode")) {
-      file.status = "deleted";
-    } else if (raw.startsWith("rename from ")) {
-      file.oldPath = unquoteGitPath(raw.slice("rename from ".length));
-    } else if (raw.startsWith("rename to ")) {
-      file.newPath = unquoteGitPath(raw.slice("rename to ".length));
-    } else if (raw.startsWith("--- ")) {
-      file.oldPath = parseDiffFilePath(raw, "--- ");
-    } else if (raw.startsWith("+++ ")) {
-      file.newPath = parseDiffFilePath(raw, "+++ ");
-    } else if (
-      raw.startsWith("Binary files ") ||
-      raw.startsWith("GIT binary patch")
-    ) {
-      file.kind = "binary";
-    }
-    // index / old mode / new mode / similarity / dissimilarity — skip
+    applyFileMetadata(file, raw);
+    // Index / old mode / new mode / similarity / dissimilarity — skip
   }
   finish();
   return files;
+}
+
+function applyFileMetadata(file: PendingFile, raw: string): void {
+  if (raw.startsWith("new file mode")) {
+    file.status = "new";
+  } else if (raw.startsWith("deleted file mode")) {
+    file.status = "deleted";
+  } else if (raw.startsWith("rename from ")) {
+    file.oldPath = unquoteGitPath(raw.slice("rename from ".length));
+  } else if (raw.startsWith("rename to ")) {
+    file.newPath = unquoteGitPath(raw.slice("rename to ".length));
+  } else if (raw.startsWith("--- ")) {
+    file.oldPath = parseDiffFilePath(raw, "--- ");
+  } else if (raw.startsWith("+++ ")) {
+    file.newPath = parseDiffFilePath(raw, "+++ ");
+  } else if (
+    raw.startsWith("Binary files ") ||
+    raw.startsWith("GIT binary patch")
+  ) {
+    file.kind = "binary";
+  }
 }
 
 /**
@@ -284,11 +317,15 @@ function parseDiffGitPaths(
 ): { oldPath: string; newPath: string } | null {
   const rest = raw.slice("diff --git ".length);
   if (rest.startsWith('"')) {
-    const m = /^"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"$/.exec(rest);
-    if (m) {
+    const m =
+      /^"(?<oldPath>(?:[^"\\]|\\.)*)"\s+"(?<newPath>(?:[^"\\]|\\.)*)"$/u.exec(
+        rest,
+      );
+    if (m?.groups) {
+      const { oldPath, newPath } = m.groups;
       return {
-        oldPath: stripAbPrefix(unquoteGitPath(`"${m[1]}"`)),
-        newPath: stripAbPrefix(unquoteGitPath(`"${m[2]}"`)),
+        oldPath: stripAbPrefix(unquoteGitPath(`"${oldPath}"`)),
+        newPath: stripAbPrefix(unquoteGitPath(`"${newPath}"`)),
       };
     }
   }
@@ -296,11 +333,14 @@ function parseDiffGitPaths(
   if (rest.startsWith("a/") && (rest.length - 5) % 2 === 0) {
     const lenP = (rest.length - 5) / 2;
     const p = rest.slice(2, 2 + lenP);
-    if (rest === `a/${p} b/${p}`) return { oldPath: p, newPath: p };
+    if (rest === `a/${p} b/${p}`) {
+      return { oldPath: p, newPath: p };
+    }
   }
   const idx = rest.indexOf(" b/");
-  if (idx > 2)
+  if (idx > 2) {
     return { oldPath: rest.slice(2, idx), newPath: rest.slice(idx + 3) };
+  }
   return null;
 }
 
@@ -315,15 +355,19 @@ export function parseHunkHeader(raw: string): {
   newStart: number;
   newCount: number;
 } | null {
-  const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
-  if (!m) return null;
-  const [, oldStart, oldCount, newStart, newCount] = m;
-  if (oldStart === undefined || newStart === undefined) return null;
+  const m =
+    /^@@ -(?<oldStart>\d+)(?:,(?<oldCount>\d+))? \+(?<newStart>\d+)(?:,(?<newCount>\d+))? @@/u.exec(
+      raw,
+    );
+  if (!m?.groups) {
+    return null;
+  }
+  const { oldStart, oldCount, newStart, newCount } = m.groups;
   return {
-    oldStart: Number.parseInt(oldStart, 10),
-    oldCount: oldCount === undefined ? 1 : Number.parseInt(oldCount, 10),
-    newStart: Number.parseInt(newStart, 10),
-    newCount: newCount === undefined ? 1 : Number.parseInt(newCount, 10),
+    oldStart: Math.trunc(Number(oldStart)),
+    oldCount: Math.trunc(Number(oldCount ?? 1)),
+    newStart: Math.trunc(Number(newStart)),
+    newCount: Math.trunc(Number(newCount ?? 1)),
   };
 }
 
@@ -334,13 +378,17 @@ function parseDiffFilePath(raw: string, prefix: string): string {
     rest = unquoteGitPath(rest);
   }
   const two = rest.slice(0, 2);
-  if (two === "a/" || two === "b/") rest = rest.slice(2);
+  if (two === "a/" || two === "b/") {
+    rest = rest.slice(2);
+  }
   return rest;
 }
 
 /** Undo git's C-style path quoting ("path\u00e9" etc.). Leaves unquoted input untouched. */
 export function unquoteGitPath(s: string): string {
-  if (s.length < 2 || !s.startsWith('"') || !s.endsWith('"')) return s;
+  if (s.length < 2 || !s.startsWith('"') || !s.endsWith('"')) {
+    return s;
+  }
   const body = s.slice(1, -1);
   let out = "";
   for (let i = 0; i < body.length; i++) {
@@ -351,42 +399,54 @@ export function unquoteGitPath(s: string): string {
     }
     i++;
     const next = body.charAt(i);
-    if (next === "") break;
+    if (next === "") {
+      break;
+    }
     switch (next) {
-      case "a":
+      case "a": {
         out += "\x07";
         break;
-      case "b":
+      }
+      case "b": {
         out += "\b";
         break;
-      case "f":
+      }
+      case "f": {
         out += "\f";
         break;
-      case "n":
+      }
+      case "n": {
         out += "\n";
         break;
-      case "r":
+      }
+      case "r": {
         out += "\r";
         break;
-      case "t":
+      }
+      case "t": {
         out += "\t";
         break;
-      case "v":
+      }
+      case "v": {
         out += "\v";
         break;
-      default:
+      }
+      default: {
         if (next >= "0" && next <= "7") {
           let oct = next;
           while (oct.length < 3) {
             const digit = body.charAt(i + 1);
-            if (digit < "0" || digit > "7") break;
+            if (digit < "0" || digit > "7") {
+              break;
+            }
             oct += digit;
             i++;
           }
-          out += String.fromCharCode(Number.parseInt(oct, 8));
+          out += String.fromCodePoint(Number.parseInt(oct, 8));
         } else {
           out += next;
         }
+      }
     }
   }
   return out;

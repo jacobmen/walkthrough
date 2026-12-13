@@ -4,7 +4,10 @@ import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import { command, KeyTrie } from "./keymap";
 
-export type HelpEntry = { label: string; description: string };
+export interface HelpEntry {
+  label: string;
+  description: string;
+}
 
 /** Small bordered window listing every keybinding, one per line. */
 export class HelpOverlay {
@@ -25,7 +28,7 @@ export class HelpOverlay {
       const label = theme.fg("accent", entry.label.padEnd(maxLabelWidth));
       return `${label}  ${entry.description}`;
     });
-    const innerWidth = Math.max(0, ...rows.map(visibleWidth));
+    const innerWidth = Math.max(0, ...rows.map((row) => visibleWidth(row)));
     this.width = innerWidth + 4;
 
     this.#keys = new KeyTrie({
@@ -47,7 +50,9 @@ export class HelpOverlay {
   }
 
   render(width: number): readonly string[] {
-    if (width >= this.width) return this.#rows;
+    if (width >= this.width) {
+      return this.#rows;
+    }
     return this.#rows.map((row) => sliceColumns(row, 0, width));
   }
 

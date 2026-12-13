@@ -11,7 +11,11 @@ function keyEvent(id: string): KeyEvent {
 describe("KeyTrie", () => {
   test("runs a bound command", () => {
     let runs = 0;
-    const trie = new KeyTrie({ j: command(() => runs++) });
+    const trie = new KeyTrie({
+      j: command(() => {
+        runs++;
+      }),
+    });
 
     trie.handleKey(keyEvent("j"));
 
@@ -21,9 +25,16 @@ describe("KeyTrie", () => {
   test("an unbound key is ignored", () => {
     let runs = 0;
     let pendingChanges = 0;
-    const trie = new KeyTrie({ j: command(() => runs++) }, () => {
-      pendingChanges++;
-    });
+    const trie = new KeyTrie(
+      {
+        j: command(() => {
+          runs++;
+        }),
+      },
+      () => {
+        pendingChanges++;
+      },
+    );
 
     trie.handleKey(keyEvent("x"));
 
@@ -35,14 +46,20 @@ describe("KeyTrie", () => {
   test("a prefix pends and completing the chord runs the child command", () => {
     let runs = 0;
     const trie = new KeyTrie({
-      g: prefix({ g: command(() => runs++) }),
+      g: prefix({
+        g: command(() => {
+          runs++;
+        }),
+      }),
     });
 
     trie.handleKey(keyEvent("g"));
+
     expect(trie.pending).toBe("g");
     expect(runs).toBe(0);
 
     trie.handleKey(keyEvent("g"));
+
     expect(runs).toBe(1);
     expect(trie.pending).toBe("");
   });
@@ -50,7 +67,11 @@ describe("KeyTrie", () => {
   test("an unknown key after a prefix drops the chord", () => {
     let runs = 0;
     const trie = new KeyTrie({
-      g: prefix({ g: command(() => runs++) }),
+      g: prefix({
+        g: command(() => {
+          runs++;
+        }),
+      }),
     });
 
     trie.handleKey(keyEvent("g"));
@@ -62,17 +83,21 @@ describe("KeyTrie", () => {
 
   test("onPendingChange fires exactly when the held chord appears and clears", () => {
     const changes: string[] = [];
-    const trie = new KeyTrie({ g: prefix({ g: command(() => {}) }) }, () =>
-      changes.push(trie.pending),
-    );
+    const trie = new KeyTrie({ g: prefix({ g: command(() => {}) }) }, () => {
+      changes.push(trie.pending);
+    });
 
     trie.handleKey(keyEvent("g"));
+
     expect(changes).toEqual(["g"]);
 
     trie.handleKey(keyEvent("g"));
+
     expect(changes).toEqual(["g", ""]);
 
-    trie.handleKey(keyEvent("x")); // unknown key with no chord held: no callback
+    // Unknown key with no chord held: no callback
+    trie.handleKey(keyEvent("x"));
+
     expect(changes).toEqual(["g", ""]);
   });
 
@@ -80,10 +105,13 @@ describe("KeyTrie", () => {
     const seen: KeyEvent[] = [];
     const trie = new KeyTrie({
       enter: command(() => {}),
-      [anyKey]: catchAll((key) => seen.push(key)),
+      [anyKey]: catchAll((key) => {
+        seen.push(key);
+      }),
     });
 
-    trie.handleKey(keyEvent("é")); // not a KeyId: no exact binding is possible
+    // Not a KeyId: no exact binding is possible
+    trie.handleKey(keyEvent("é"));
 
     expect(seen).toHaveLength(1);
     expect(seen[0]!.id).toBe("é");
@@ -93,8 +121,12 @@ describe("KeyTrie", () => {
     let exact = 0;
     const caught: string[] = [];
     const trie = new KeyTrie({
-      j: command(() => exact++),
-      [anyKey]: catchAll((key) => caught.push(key.id)),
+      j: command(() => {
+        exact++;
+      }),
+      [anyKey]: catchAll((key) => {
+        caught.push(key.id);
+      }),
     });
 
     trie.handleKey(keyEvent("j"));
@@ -111,16 +143,22 @@ describe("KeyTrie", () => {
       {
         g: prefix({
           g: command(() => {}),
-          [anyKey]: catchAll((key) => caught.push(key.id)),
+          [anyKey]: catchAll((key) => {
+            caught.push(key.id);
+          }),
         }),
       },
-      () => changes.push(trie.pending),
+      () => {
+        changes.push(trie.pending);
+      },
     );
 
     trie.handleKey(keyEvent("g"));
+
     expect(trie.pending).toBe("g");
 
     trie.handleKey(keyEvent("x"));
+
     expect(caught).toEqual(["x"]);
     expect(trie.pending).toBe("");
     expect(changes).toEqual(["g", ""]);
@@ -130,7 +168,9 @@ describe("KeyTrie", () => {
     const caught: string[] = [];
     const trie = new KeyTrie({
       g: prefix({ g: command(() => {}) }),
-      [anyKey]: catchAll((key) => caught.push(key.id)),
+      [anyKey]: catchAll((key) => {
+        caught.push(key.id);
+      }),
     });
 
     trie.handleKey(keyEvent("g"));

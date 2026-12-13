@@ -3,10 +3,19 @@ import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
 
 export const anyKey: unique symbol = Symbol("anyKey");
 
-export type KeyCommand = { kind: "command"; run: () => void };
-export type KeyPrefix = { kind: "prefix"; children: Keymap };
-export type KeyCatchAll = { kind: "catch-all"; run: (key: KeyEvent) => void };
-export type Keymap = { [K in KeyId]?: KeyCommand | KeyPrefix } & {
+export interface KeyCommand {
+  kind: "command";
+  run: () => void;
+}
+export interface KeyPrefix {
+  kind: "prefix";
+  children: Keymap;
+}
+export interface KeyCatchAll {
+  kind: "catch-all";
+  run: (key: KeyEvent) => void;
+}
+export type Keymap = Partial<Record<KeyId, KeyCommand | KeyPrefix>> & {
   [anyKey]?: KeyCatchAll;
 };
 
@@ -46,8 +55,12 @@ export class KeyTrie {
     if (match === undefined) {
       const fallback = (this.#pending?.keymap ?? this.#root)[anyKey];
       this.#reset();
-      if (fallback !== undefined) fallback.run(key);
-      if (hadPending) this.#onPendingChange?.();
+      if (fallback !== undefined) {
+        fallback.run(key);
+      }
+      if (hadPending) {
+        this.#onPendingChange?.();
+      }
       return;
     }
 
@@ -62,7 +75,9 @@ export class KeyTrie {
 
     this.#reset();
     match.node.run();
-    if (hadPending) this.#onPendingChange?.();
+    if (hadPending) {
+      this.#onPendingChange?.();
+    }
   }
 
   #reset(): void {
@@ -71,9 +86,13 @@ export class KeyTrie {
 
   #match(id: string): { key: KeyId; node: KeyCommand | KeyPrefix } | undefined {
     const keymap = this.#pending?.keymap ?? this.#root;
-    if (!Object.hasOwn(keymap, id)) return undefined;
+    if (!Object.hasOwn(keymap, id)) {
+      return undefined;
+    }
     const node = keymap[id as KeyId];
-    if (node === undefined) return undefined;
+    if (node === undefined) {
+      return undefined;
+    }
     return { key: id as KeyId, node };
   }
 }

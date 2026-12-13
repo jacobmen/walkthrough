@@ -4,29 +4,37 @@ import {
   openEditorOnPath,
 } from "@oh-my-pi/pi-coding-agent/utils/external-editor";
 
-import { type AskModel } from "./lib/asker";
+import type { AskModel } from "./lib/asker";
 import { captureDiff, type DiffFile } from "./lib/diff";
-import { type ViewerEnv } from "./lib/editor";
+import type { ViewerEnv } from "./lib/editor";
 import { buildAnnotationsPrompt } from "./lib/prompt";
 import { nonEmpty, WalkthroughViewer } from "./lib/viewer";
 
-export default function walkthrough(pi: ExtensionAPI) {
+export default function walkthrough(pi: ExtensionAPI): void {
   pi.registerCommand("walkthrough", {
     description: "Review changes file by file and collect feedback",
-    handler: async (_args, ctx) => {
+    handler: async (_args, ctx): Promise<void> => {
       if (!ctx.hasUI) {
         ctx.ui.notify("walkthrough requires the interactive TUI", "error");
         return;
       }
 
-      let files: DiffFile[];
-      try {
-        files = await captureDiff(pi.exec, ctx.cwd);
-      } catch (err) {
-        ctx.ui.notify(
-          err instanceof Error ? err.message : String(err),
-          "error",
-        );
+      const exec = pi.exec.bind(pi);
+
+      async function captureFiles(): Promise<DiffFile[] | undefined> {
+        try {
+          return await captureDiff(exec, ctx.cwd);
+        } catch (error) {
+          ctx.ui.notify(
+            error instanceof Error ? error.message : String(error),
+            "error",
+          );
+          return undefined;
+        }
+      }
+
+      const files = await captureFiles();
+      if (files === undefined) {
         return;
       }
 
@@ -35,32 +43,42 @@ export default function walkthrough(pi: ExtensionAPI) {
         return;
       }
 
-      const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
-        const run = ctx.runEphemeralTurn;
-        if (!run) {
-          return Promise.reject(
-            new Error("one-off questions are not supported in this host"),
-          );
+      async function ask({
+        prompt,
+        signal,
+        onTextDelta,
+      }: Parameters<AskModel>[0]): Promise<string> {
+        if (!ctx.runEphemeralTurn) {
+          throw new Error("one-off questions are not supported in this host");
         }
-        return run({
+        const result = await ctx.runEphemeralTurn({
           promptText: prompt,
           signal,
           onTextDelta,
           purpose: "walkthrough",
           replyMaxBytes: Infinity,
-        }).then((result) => result.replyText);
-      };
+        });
+        return result.replyText;
+      }
 
       const env: ViewerEnv = {
         cwd: ctx.cwd,
-        notify: (message, type) => ctx.ui.notify(message, type),
+        notify: (message, type) => {
+          ctx.ui.notify(message, type);
+        },
         editorCommand: getEditorCommand,
-        readText: (p) =>
-          Bun.file(p)
-            .text()
-            .catch(() => undefined),
+        readText: async (p): Promise<string | undefined> => {
+          try {
+            return await Bun.file(p).text();
+          } catch {
+            return undefined;
+          }
+        },
         editInEditor: openEditorOnPath,
-        recapture: () => captureDiff(pi.exec, ctx.cwd),
+        recapture: async () => {
+          const fresh = await captureDiff(exec, ctx.cwd);
+          return fresh;
+        },
       };
 
       await ctx.ui.custom(

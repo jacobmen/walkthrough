@@ -3,22 +3,29 @@ import { describe, expect, test } from "bun:test";
 import { Asker, type AskModel, type ReadSource } from "./asker";
 import { add } from "./test-fixtures";
 
-type AskCall = {
+interface AskCall {
   prompt: string;
   signal: AbortSignal;
   deltas: (text: string) => void;
   resolve: (reply: string) => void;
   reject: (error: Error) => void;
-};
+}
 
 /** Fake ask model: queued calls the test drives by hand. */
 function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
   const calls: AskCall[] = [];
-  const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
+
+  async function ask({
+    prompt,
+    signal,
+    onTextDelta,
+  }: Parameters<AskModel>[0]): Promise<string> {
     const { promise, resolve, reject } = Promise.withResolvers<string>();
     calls.push({ prompt, signal, deltas: onTextDelta, resolve, reject });
-    return promise;
-  };
+    const reply = await promise;
+    return reply;
+  }
+
   return { ask, calls };
 }
 
@@ -27,13 +34,21 @@ function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
  * chain is pure promise work, so no wall-clock waiting is involved.
  */
 async function drainUntil(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 1000 && !check(); i++) await Promise.resolve();
+  for (let i = 0; i < 1000 && !check(); i++) {
+    // Draining microtasks is inherently sequential
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.resolve();
+  }
+
   expect(check()).toBe(true);
 }
 
 function makeAsker(
   ask: AskModel,
-  readSource: ReadSource = async () => "alpha\nbeta",
+  readSource: ReadSource = async () => {
+    await Promise.resolve();
+    return "alpha\nbeta";
+  },
 ) {
   let stateChanges = 0;
   let deltas = 0;
@@ -65,6 +80,7 @@ describe("Asker", () => {
     expect(deltas()).toBe(0);
 
     await drainUntil(() => calls.length === 1);
+
     expect(calls[0]!.prompt).toBe(
       "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: why?\n\na.ts (current content, line numbers prepended):\n1 | alpha\n2 | beta\n",
     );
@@ -80,6 +96,7 @@ describe("Asker", () => {
     await drainUntil(() => calls.length === 1);
 
     asker.ask("a.ts", l2, "q2");
+
     expect(calls.length).toBe(1);
 
     calls[0]!.resolve("a1");
@@ -124,7 +141,8 @@ describe("Asker", () => {
       question: "why?",
       text: "reply",
     });
-    expect(stateChanges()).toBe(2); // queue + transition
+    // Queue + transition
+    expect(stateChanges()).toBe(2);
   });
 
   test("a rejection lands as failed with the error message", async () => {
@@ -166,7 +184,7 @@ describe("Asker", () => {
 
   test("an unreadable source fails the ask without calling the model", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker } = makeAsker(ask, async () => undefined);
+    const { asker } = makeAsker(ask, async () => {});
     const line = add("alpha", 1);
 
     asker.ask("a.ts", line, "why?");
@@ -183,9 +201,12 @@ describe("Asker", () => {
   test("a throwing readSource fails the ask and does not poison the chain", async () => {
     const { ask, calls } = makeAskQueue();
     let fail = true;
-    const { asker } = makeAsker(ask, () => {
-      if (fail) throw new Error("disk exploded");
-      return Promise.resolve("alpha\nbeta");
+    const { asker } = makeAsker(ask, async () => {
+      if (fail) {
+        throw new Error("disk exploded");
+      }
+      await Promise.resolve();
+      return "alpha\nbeta";
     });
     const line = add("alpha", 1);
 
@@ -202,6 +223,7 @@ describe("Asker", () => {
     const line2 = add("beta", 2);
     asker.ask("a.ts", line2, "next?");
     await drainUntil(() => calls.length === 1);
+
     expect(calls[0]!.prompt).toContain("2 | beta");
   });
 
@@ -214,9 +236,12 @@ describe("Asker", () => {
     await drainUntil(() => calls.length === 1);
 
     asker.ask("a.ts", line, "second?");
-    expect(calls.length).toBe(1); // serialized behind the first
+
+    // Serialized behind the first
+    expect(calls.length).toBe(1);
 
     calls[0]!.deltas("stale");
+
     expect(line.qa).toEqual({
       status: "asking",
       question: "second?",
@@ -231,10 +256,12 @@ describe("Asker", () => {
       question: "second?",
       text: "",
     });
-    expect(stateChanges()).toBe(2); // both queues; stale settle fired nothing
+    // Both queues; stale settle fired nothing
+    expect(stateChanges()).toBe(2);
     expect(deltas()).toBe(0);
 
     calls[1]!.deltas("fresh");
+
     expect(line.qa).toEqual({
       status: "asking",
       question: "second?",
@@ -251,16 +278,19 @@ describe("Asker", () => {
     await drainUntil(() => calls.length === 1);
 
     asker.abortPending();
+
     expect(calls[0]!.signal.aborted).toBe(true);
 
     calls[0]!.reject(new Error("aborted"));
     const line2 = add("beta", 2);
-    asker.ask("b.ts", line2, "next?"); // chain proves call 1 settled
+    // Chain proves call 1 settled
+    asker.ask("b.ts", line2, "next?");
     await drainUntil(() => calls.length === 2);
 
     expect(line.qa).toEqual({ status: "asking", question: "why?", text: "" });
     expect(line2.qa).toEqual({ status: "asking", question: "next?", text: "" });
-    expect(stateChanges()).toBe(2); // both queues; aborted settle fired nothing
+    // Both queues; aborted settle fired nothing
+    expect(stateChanges()).toBe(2);
     expect(deltas()).toBe(0);
   });
 
@@ -274,9 +304,12 @@ describe("Asker", () => {
     await drainUntil(() => calls.length === 1);
 
     asker.retarget(from, to);
-    expect(to.qa).toBe(from.qa); // one state object, now displayed on the new line
+
+    // One state object, now displayed on the new line
+    expect(to.qa).toBe(from.qa);
 
     calls[0]!.deltas("partial");
+
     expect(to.qa).toEqual({
       status: "asking",
       question: "why?",
@@ -304,10 +337,13 @@ describe("Asker", () => {
     asker.ask("a.ts", kept, "q2");
 
     asker.abortFor(dropped);
-    expect(calls[0]!.signal.aborted).toBe(true);
-    expect(calls).toHaveLength(1); // q2 still queued behind q1
 
-    calls[0]!.reject(new Error("aborted")); // the aborted model call settles
+    expect(calls[0]!.signal.aborted).toBe(true);
+    // Q2 still queued behind q1
+    expect(calls).toHaveLength(1);
+
+    // The aborted model call settles
+    calls[0]!.reject(new Error("aborted"));
     await drainUntil(() => calls.length === 2);
 
     expect(calls[1]!.signal.aborted).toBe(false);

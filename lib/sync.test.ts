@@ -26,6 +26,7 @@ describe("mapLines", () => {
   test("edit beyond the line budget maps everything to null", () => {
     const oldText = Array.from({ length: 2000 }, () => "a").join("\n");
     const newText = Array.from({ length: 2000 }, () => "b").join("\n");
+
     expect(mapLines(oldText, newText)).toEqual(
       Array.from({ length: 2000 }, () => null),
     );
@@ -141,7 +142,9 @@ describe("reconcileFile", () => {
     const { moves, dropped } = reconcileFile([line], [1, 2], fresh);
 
     expect(dropped).toEqual([]);
+
     const target = moves[0]!.to;
+
     expect(target.comment).toBe("note");
     expect(target.qa).toBe(qa);
   });
@@ -183,8 +186,8 @@ describe("reconcileFile", () => {
 
   test("a contested target goes to the earlier annotation; the later drops untouched", () => {
     // Old worktree "C\nC\n": the pre-edit diff read it as del(oldLine 1) and
-    // context(oldLine 2 → newLine 1). After the edit the file is "C\nX\n", so
-    // the fresh diff holds one shared context(oldLine 1, newLine 1) line.
+    // Context(oldLine 2 → newLine 1). After the edit the file is "C\nX\n", so
+    // The fresh diff holds one shared context(oldLine 1, newLine 1) line.
     const first = del("C", 1);
     first.comment = "c1";
     const second = ctx("C", 2, 1);

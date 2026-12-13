@@ -4,7 +4,12 @@ type CommentedLine = DiffLine & { comment: string };
 
 /** `+content`/`-content`/`content` snapshot plus the ` (removed)` suffix for del lines. */
 function linePointParts(line: DiffLine): { snapshot: string; removed: string } {
-  const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : "";
+  let prefix = "";
+  if (line.kind === "add") {
+    prefix = "+";
+  } else if (line.kind === "del") {
+    prefix = "-";
+  }
   return {
     snapshot: prefix + line.content,
     removed: line.kind === "del" ? " (removed)" : "",
@@ -18,24 +23,30 @@ function linePointParts(line: DiffLine): { snapshot: string; removed: string } {
 export function buildAnnotationsPrompt(files: readonly DiffFile[]): string {
   const sections: string[] = [];
   for (const file of files) {
-    if (file.kind !== "text") continue;
+    if (file.kind !== "text") {
+      continue;
+    }
     const commented: CommentedLine[] = [];
     for (const hunk of file.hunks) {
       for (const line of hunk.lines) {
         const comment = line.comment?.trim();
-        if (comment) {
+        if (comment !== undefined && comment !== "") {
           commented.push({ ...line, comment });
         }
       }
     }
-    if (commented.length === 0) continue;
+    if (commented.length === 0) {
+      continue;
+    }
     const points = commented.map((line) => {
       const { snapshot, removed } = linePointParts(line);
       return `- Line ${diffLineNumber(line)}${removed}: ${snapshot}\n  Comment: ${line.comment}`;
     });
     sections.push(`${file.path}:\n${points.join("\n")}`);
   }
-  if (sections.length === 0) return "";
+  if (sections.length === 0) {
+    return "";
+  }
   return `Address each of the points below:\n\n${sections.join("\n\n")}\n`;
 }
 
@@ -57,13 +68,17 @@ export function numberedSource(
   );
   const focus = Math.min(Math.max(focusLine, 1), lines.length);
 
-  if (numbered.join("\n").length <= cap) return numbered.join("\n");
+  if (numbered.join("\n").length <= cap) {
+    return numbered.join("\n");
+  }
 
   let k = 0;
   while (k + 1 <= focus - 1 || k + 1 <= lines.length - focus) {
     const first = Math.max(1, focus - (k + 1));
     const last = Math.min(lines.length, focus + (k + 1));
-    if (numbered.slice(first - 1, last).join("\n").length > cap) break;
+    if (numbered.slice(first - 1, last).join("\n").length > cap) {
+      break;
+    }
     k++;
   }
 

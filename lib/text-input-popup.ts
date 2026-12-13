@@ -6,7 +6,8 @@ import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { anyKey, catchAll, command, KeyTrie } from "./keymap";
 
 const INITIAL_WIDTH = 80;
-const CHROME_WIDTH = 4; // two │ borders plus one padding cell on each side.
+// Two │ borders plus one padding cell on each side.
+const CHROME_WIDTH = 4;
 
 /** Bordered single-row input that floats centered over the diff. */
 export class TextInputPopup {
@@ -37,8 +38,10 @@ export class TextInputPopup {
   }
 
   insertText(text: string): void {
-    const clean = text.replace(/\r\n?|\n/g, " ").replaceAll("\t", " ");
-    if (clean === "") return;
+    const clean = text.replaceAll(/\r\n?|\n/gu, " ").replaceAll("\t", " ");
+    if (clean === "") {
+      return;
+    }
     this.#value =
       this.#value.slice(0, this.#cursor) +
       clean +
@@ -47,9 +50,15 @@ export class TextInputPopup {
   }
 
   readonly #keys = new KeyTrie({
-    enter: command(() => this.#onSubmit(this.#value)),
-    escape: command(() => this.#onCancel()),
-    "ctrl+c": command(() => this.#onCancel()),
+    enter: command(() => {
+      this.#onSubmit(this.#value);
+    }),
+    escape: command(() => {
+      this.#onCancel();
+    }),
+    "ctrl+c": command(() => {
+      this.#onCancel();
+    }),
     backspace: command(() => {
       if (this.#cursor > 0) {
         this.#value =
@@ -73,10 +82,14 @@ export class TextInputPopup {
       this.#cursor = at;
     }),
     left: command(() => {
-      if (this.#cursor > 0) this.#cursor--;
+      if (this.#cursor > 0) {
+        this.#cursor--;
+      }
     }),
     right: command(() => {
-      if (this.#cursor < this.#value.length) this.#cursor++;
+      if (this.#cursor < this.#value.length) {
+        this.#cursor++;
+      }
     }),
     home: command(() => {
       this.#cursor = 0;
@@ -120,13 +133,13 @@ export class TextInputPopup {
     const atEnd = at >= this.#value.length;
     // The cursor cell sits under the caret; past the end it is an extra cell.
     const cursorCell = atEnd ? " " : (this.#value[at] ?? "");
-    const line =
-      this.#value.slice(0, at) +
-      `\x1b[7m${cursorCell}\x1b[27m` +
-      this.#value.slice(atEnd ? at : at + 1);
+    const line = `${this.#value.slice(
+      0,
+      at,
+    )}\x1b[7m${cursorCell}\x1b[27m${this.#value.slice(atEnd ? at : at + 1)}`;
 
     // Keep the cursor inside the window; the window holds still while the
-    // cursor moves within it.
+    // Cursor moves within it.
     const cursorColumn = visibleWidth(this.#value.slice(0, at));
     if (cursorColumn < this.#scroll) {
       this.#scroll = cursorColumn;

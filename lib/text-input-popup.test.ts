@@ -17,17 +17,21 @@ function popup(initialValue = ""): {
   submitted: () => string | undefined;
   cancelled: () => number;
 } {
-  let submitted: string | undefined;
+  const captured: { submitted?: string } = {};
   let cancelled = 0;
   const box = new TextInputPopup(identityTheme(), "annotate L1", initialValue, {
     onSubmit: (value: string) => {
-      submitted = value;
+      captured.submitted = value;
     },
     onCancel: () => {
       cancelled++;
     },
   });
-  return { box, submitted: () => submitted, cancelled: () => cancelled };
+  return {
+    box,
+    submitted: () => captured.submitted,
+    cancelled: () => cancelled,
+  };
 }
 
 describe("TextInputPopup editing", () => {
@@ -128,11 +132,13 @@ describe("TextInputPopup editing", () => {
     const { box } = popup();
 
     box.setValue("ab");
-    expect(box.render(120)[1]).toContain("ab\x1b[7m \x1b[27m");
+
+    expect(box.render(120)[1]).toContain("ab\x1B[7m \x1B[27m");
 
     box.setValue("ab");
     box.handleKey(key("left"));
-    expect(box.render(120)[1]).toContain("a\x1b[7mb\x1b[27m");
+
+    expect(box.render(120)[1]).toContain("a\x1B[7mb\x1B[27m");
   });
 
   test("keys without text are ignored", () => {
@@ -267,19 +273,28 @@ describe("TextInputPopup layout", () => {
     const rows = box.render(120);
 
     expect(rows.length).toBe(3);
-    for (const row of rows) expect(visibleWidth(row)).toBe(80);
+
+    for (const row of rows) {
+      expect(visibleWidth(row)).toBe(80);
+    }
   });
 
   test("the box grows with the text and shrinks back, one content row throughout", () => {
     const { box } = popup();
 
-    for (const ch of "x".repeat(90)) box.insertText(ch);
+    for (const ch of "x".repeat(90)) {
+      box.insertText(ch);
+    }
     let rows = box.render(120);
+
     expect(rows.length).toBe(3);
     expect(visibleWidth(rows[0]!)).toBe(95);
 
-    for (let i = 0; i < 30; i++) box.handleKey(key("backspace"));
+    for (let i = 0; i < 30; i++) {
+      box.handleKey(key("backspace"));
+    }
     rows = box.render(120);
+
     expect(rows.length).toBe(3);
     expect(visibleWidth(rows[0]!)).toBe(80);
   });
@@ -287,16 +302,20 @@ describe("TextInputPopup layout", () => {
   test("at the width cap the box scrolls horizontally to keep the cursor visible", () => {
     const { box } = popup();
 
-    box.setValue("abcdefghij" + "x".repeat(90));
+    box.setValue(`abcdefghij${"x".repeat(90)}`);
     const rows = box.render(80);
+
     expect(rows.length).toBe(3);
     expect(visibleWidth(rows[0]!)).toBe(78);
+
     const content = rows[1]!;
+
     expect(content).toContain("xxxxxxxxxx");
     expect(content).not.toContain("abcdefghij");
 
     box.handleKey(key("home"));
-    const plain = box.render(80)[1]!.replace(/\x1b\[[0-9;]*m/g, "");
+    const plain = box.render(80)[1]!.replaceAll(/\x1B\[[0-9;]*m/gu, ""); // eslint-disable-line no-control-regex
+
     expect(plain).toContain("abcdefghij");
   });
 

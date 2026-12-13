@@ -7,6 +7,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: lint
+        name: bun run lint
+        entry: bun run lint
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: typecheck
         name: bunx tsc --noEmit
         entry: bunx tsc --noEmit

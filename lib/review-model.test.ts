@@ -54,10 +54,12 @@ describe("buildRows", () => {
     const text = textFile("f.ts", [{ header: "@@", lines: [l1] }]);
 
     const binaryOut = buildRows(binary);
+
     expect(binaryOut.rows).toEqual([{ kind: "placeholder" }]);
     expect(binaryOut.cursorRows).toEqual([]);
 
     const textOut = buildRows(text);
+
     expect(textOut.rows).toEqual([
       { kind: "hunkHeader", header: "@@" },
       { kind: "diffLine", line: l1 },
@@ -207,6 +209,7 @@ describe("applyComment", () => {
 
     for (const line of lines) {
       applyComment(line, "note");
+
       expect(line.comment).toBe("note");
     }
   });
@@ -240,6 +243,7 @@ describe("clearComments", () => {
     expect(l3.oldLine).toBe(3);
   });
 });
+
 describe("qa rows", () => {
   test("qa row sits after the annotation row when both exist", () => {
     const line = add("x", 1);
@@ -348,6 +352,7 @@ describe("restoredCursor", () => {
         },
       ]),
     ).cursorRows;
+
     expect(restoredCursor(shifted, ctx("two", 2, 2), [2, 3, 4, 5], 0)).toBe(2);
   });
 

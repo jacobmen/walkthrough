@@ -3,7 +3,7 @@ import type {
   ExtensionUiHost,
 } from "@oh-my-pi/pi-coding-agent";
 
-import { type DiffFile, type DiffHunk, type DiffLine } from "./diff";
+import type { DiffFile, DiffHunk, DiffLine } from "./diff";
 
 type ContextLine = Extract<DiffLine, { kind: "context" }>;
 type AddLine = Extract<DiffLine, { kind: "add" }>;
@@ -51,7 +51,7 @@ export function identityTheme(): ExtensionTheme {
 /** Headless UI fake: counts requestRender calls, exposes a fixed row count. */
 export function fakeUi(rows: number): {
   ui: ExtensionUiHost;
-  renderCount(): number;
+  renderCount: () => number;
 } {
   let renders = 0;
   const ui = {
@@ -59,7 +59,10 @@ export function fakeUi(rows: number): {
       renders++;
     },
     size: () => ({ columns: 80, rows }),
-    suspend: (run: () => Promise<unknown>) => run(),
+    suspend: async (run: () => Promise<unknown>) => {
+      const result = await run();
+      return result;
+    },
   } as unknown as ExtensionUiHost;
   return { ui, renderCount: () => renders };
 }

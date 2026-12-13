@@ -54,7 +54,9 @@ describe("QuitOverlay", () => {
     q.open();
 
     expect(q.active).toBe(true);
+
     const rows = q.render(80, 1);
+
     expect(rows).toHaveLength(3);
     expect(rows[1]).toContain("Discard 1 comments? y/n");
     expect(q.render(80, 2)[1]).toContain("Discard 2 comments? y/n");

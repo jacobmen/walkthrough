@@ -32,18 +32,18 @@ describe("unquoteGitPath", () => {
   });
 
   test("decodes standard escapes", () => {
-    expect(unquoteGitPath('"a\\tb\\nc"')).toBe("a\tb\nc");
+    expect(unquoteGitPath(String.raw`"a\tb\nc"`)).toBe("a\tb\nc");
   });
 
   test("keeps a backslash before an unmapped character", () => {
-    expect(unquoteGitPath('"a\\\\z"')).toBe("a\\z");
+    expect(unquoteGitPath(String.raw`"a\\z"`)).toBe(String.raw`a\z`);
   });
 
   test("decodes octal escapes capped at three digits", () => {
-    expect(unquoteGitPath('"\\101\\1021"')).toBe("AB1");
+    expect(unquoteGitPath(String.raw`"\101\1021"`)).toBe("AB1");
   });
 
   test("drops a trailing backslash", () => {
-    expect(unquoteGitPath('"ab\\"')).toBe("ab");
+    expect(unquoteGitPath(String.raw`"ab\"`)).toBe("ab");
   });
 });

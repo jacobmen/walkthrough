@@ -8,10 +8,10 @@ export type Row =
   | { kind: "qa"; qa: LineQa };
 
 /** Cursor-navigable row: its position in `rows` plus the diffLine row itself. */
-export type CursorRow = {
+export interface CursorRow {
   rowIndex: number;
   row: Extract<Row, { kind: "diffLine" }>;
-};
+}
 
 export function buildRows(file: DiffFile): {
   rows: Row[];
@@ -37,7 +37,9 @@ export function buildRows(file: DiffFile): {
 
   const cursorRows: CursorRow[] = [];
   for (const [rowIndex, row] of rows.entries()) {
-    if (row.kind === "diffLine") cursorRows.push({ rowIndex, row });
+    if (row.kind === "diffLine") {
+      cursorRows.push({ rowIndex, row });
+    }
   }
   return { rows, cursorRows };
 }
@@ -47,7 +49,9 @@ export function moveCursor(
   delta: number,
   cursorRowCount: number,
 ): number {
-  if (cursorRowCount === 0) return cursor;
+  if (cursorRowCount === 0) {
+    return cursor;
+  }
   return Math.min(Math.max(cursor + delta, 0), cursorRowCount - 1);
 }
 
@@ -58,8 +62,10 @@ export function gutterWidths(rows: readonly Row[]): {
   let maxOld = 0;
   let maxNew = 0;
   for (const row of rows) {
-    if (row.kind !== "diffLine") continue;
-    const line = row.line;
+    if (row.kind !== "diffLine") {
+      continue;
+    }
+    const { line } = row;
     if (line.kind === "context") {
       maxOld = Math.max(maxOld, String(line.oldLine).length);
       maxNew = Math.max(maxNew, String(line.newLine).length);
@@ -75,10 +81,14 @@ export function gutterWidths(rows: readonly Row[]): {
 export function countComments(files: readonly DiffFile[]): number {
   let count = 0;
   for (const file of files) {
-    if (file.kind !== "text") continue;
+    if (file.kind !== "text") {
+      continue;
+    }
     for (const hunk of file.hunks) {
       for (const line of hunk.lines) {
-        if (line.comment !== undefined) count++;
+        if (line.comment !== undefined) {
+          count++;
+        }
       }
     }
   }
@@ -96,29 +106,41 @@ export function applyComment(line: DiffLine, raw: string): void {
 
 export function clearComments(files: readonly DiffFile[]): void {
   for (const file of files) {
-    if (file.kind !== "text") continue;
+    if (file.kind !== "text") {
+      continue;
+    }
     for (const hunk of file.hunks) {
-      for (const line of hunk.lines) delete line.comment;
+      for (const line of hunk.lines) {
+        delete line.comment;
+      }
     }
   }
 }
 
 export function clearAnswers(files: readonly DiffFile[]): void {
   for (const file of files) {
-    if (file.kind !== "text") continue;
+    if (file.kind !== "text") {
+      continue;
+    }
     for (const hunk of file.hunks) {
-      for (const line of hunk.lines) delete line.qa;
+      for (const line of hunk.lines) {
+        delete line.qa;
+      }
     }
   }
 }
 
 /** Hunk-ordered lines carrying an annotation or an answer (text files only). */
 export function annotatedLines(file: DiffFile): DiffLine[] {
-  if (file.kind !== "text") return [];
+  if (file.kind !== "text") {
+    return [];
+  }
   const out: DiffLine[] = [];
   for (const hunk of file.hunks) {
     for (const line of hunk.lines) {
-      if (line.comment !== undefined || line.qa !== undefined) out.push(line);
+      if (line.comment !== undefined || line.qa !== undefined) {
+        out.push(line);
+      }
     }
   }
   return out;
@@ -131,7 +153,9 @@ export function restoredCursor(
   oldToNew: readonly (number | null)[],
   previousCursor: number,
 ): number {
-  if (cursorRows.length === 0) return 0;
+  if (cursorRows.length === 0) {
+    return 0;
+  }
 
   let target = -1;
   if (cursorLine !== undefined) {

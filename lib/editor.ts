@@ -7,36 +7,36 @@ import type { DiffFile, DiffLine } from "./diff";
 import { annotatedLines } from "./review-model";
 import { mapLines, reconcileFile } from "./sync";
 
-export type ViewerEnv = {
+export interface ViewerEnv {
   cwd: string;
-  notify(message: string, type?: "info" | "warning" | "error"): void;
-  editorCommand(): string | undefined;
-  readText(absolutePath: string): Promise<string | undefined>;
-  editInEditor(editor: string, absolutePath: string): Promise<number>;
-  recapture(): Promise<DiffFile[]>;
-};
+  notify: (message: string, type?: "info" | "warning" | "error") => void;
+  editorCommand: () => string | undefined;
+  readText: (absolutePath: string) => Promise<string | undefined>;
+  editInEditor: (editor: string, absolutePath: string) => Promise<number>;
+  recapture: () => Promise<DiffFile[]>;
+}
 
-export type CurrentFile = {
+export interface CurrentFile {
   file: DiffFile;
   /** Position in the shared files array. */
   index: number;
   cursor: number;
   cursorLine: DiffLine | undefined;
-};
+}
 
-export type EditApplication = {
+export interface EditApplication {
   fileIndex: number;
   freshFile: DiffFile;
   /** Old worktree line → new worktree line */
   oldToNew: readonly (number | null)[];
   cursorLine: DiffLine | undefined;
   previousCursor: number;
-};
+}
 
-export type EditorHandlers = {
-  apply(application: EditApplication): void;
-  remove(): void;
-};
+export interface EditorHandlers {
+  apply: (application: EditApplication) => void;
+  remove: () => void;
+}
 
 type EditorState = "idle" | "running" | "closed";
 
@@ -69,17 +69,23 @@ export class Editor {
   }
 
   async open(): Promise<void> {
-    if (this.#state !== "idle") return;
+    if (this.#state !== "idle") {
+      return;
+    }
     this.#state = "running";
     try {
       await this.#run();
-    } catch (err) {
+    } catch (error) {
       this.#env.notify(
-        err instanceof Error ? err.message : String(err),
+        error instanceof Error ? error.message : String(error),
         "error",
       );
     } finally {
-      if (this.#state === "running") this.#state = "idle";
+      // Guard needed: state may change during the awaited call.
+      // eslint-disable-next-line no-unnecessary-condition
+      if (this.#state === "running") {
+        this.#state = "idle";
+      }
     }
   }
 
@@ -106,25 +112,31 @@ export class Editor {
       return;
     }
 
-    const exitCode = await this.#ui.suspend(() =>
-      this.#env.editInEditor(editor, absolute),
-    );
-    if (this.#state !== "running") return;
+    const exitCode = await this.#ui.suspend(async () => {
+      const code = await this.#env.editInEditor(editor, absolute);
+      return code;
+    });
+    if (this.#state !== "running") {
+      return;
+    }
     if (exitCode !== 0) {
       this.#env.notify(`Editor exited with code ${exitCode}.`, "warning");
     }
 
     const after = await this.#env.readText(absolute);
-    if (after === before) return;
+    if (after === before) {
+      return;
+    }
     const fresh = await this.#env.recapture();
-    if (this.#state !== "running") return;
+    // Guard needed: state may change during the awaited call.
+    // eslint-disable-next-line no-unnecessary-condition
+    if (this.#state !== "running") {
+      return;
+    }
 
     const freshIndex = fresh.findIndex((f) => f.path === snapshot.file.path);
-    if (freshIndex < 0) {
-      for (const line of annotatedLines(snapshot.file)) {
-        if (line.qa?.status === "asking") this.#asker.abortFor(line);
-      }
-      this.#handlers.remove();
+    if (freshIndex === -1) {
+      this.#removeWithAnnotations(snapshot.file);
       return;
     }
 
@@ -141,7 +153,9 @@ export class Editor {
       }
     }
     for (const dropped of outcome.dropped) {
-      if (dropped.qa?.status === "asking") this.#asker.abortFor(dropped);
+      if (dropped.qa?.status === "asking") {
+        this.#asker.abortFor(dropped);
+      }
     }
     if (outcome.dropped.length > 0) {
       this.#env.notify(
@@ -159,5 +173,14 @@ export class Editor {
       cursorLine: snapshot.cursorLine,
       previousCursor: snapshot.cursor,
     });
+  }
+
+  #removeWithAnnotations(file: DiffFile): void {
+    for (const line of annotatedLines(file)) {
+      if (line.qa?.status === "asking") {
+        this.#asker.abortFor(line);
+      }
+    }
+    this.#handlers.remove();
   }
 }

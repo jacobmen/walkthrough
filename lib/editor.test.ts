@@ -11,32 +11,46 @@ import {
 } from "./editor";
 import { add, binaryFile, ctx, fakeUi, textFile } from "./test-fixtures";
 
-type AskCall = {
+interface AskCall {
   prompt: string;
   signal: AbortSignal;
   deltas: (text: string) => void;
   resolve: (reply: string) => void;
   reject: (error: Error) => void;
-};
+}
 
 /** Drains microtasks until the checked state holds; the flow is promise-only. */
 async function drainUntil(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 1000 && !check(); i++) await Promise.resolve();
+  for (let i = 0; i < 1000 && !check(); i++) {
+    // Draining microtasks is inherently sequential
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.resolve();
+  }
+
   expect(check()).toBe(true);
 }
 
 /** Real Asker whose model call is a pending promise the test drives by hand. */
 function makeAsker() {
   const calls: AskCall[] = [];
-  const ask: AskModel = ({ prompt, signal, onTextDelta }) => {
+
+  async function ask({
+    prompt,
+    signal,
+    onTextDelta,
+  }: Parameters<AskModel>[0]): Promise<string> {
     const { promise, resolve, reject } = Promise.withResolvers<string>();
     calls.push({ prompt, signal, deltas: onTextDelta, resolve, reject });
-    return promise;
-  };
+    const reply = await promise;
+    return reply;
+  }
   const asker = new Asker(
     ask,
     { onStateChange: () => {}, onDelta: () => {} },
-    async () => "alpha\nbeta",
+    async () => {
+      await Promise.resolve();
+      return "alpha\nbeta";
+    },
   );
   return { asker, calls };
 }
@@ -44,31 +58,60 @@ function makeAsker() {
 type Notifications = { message: string; type: string }[];
 
 function stubEnv(
-  overrides: Partial<ViewerEnv> = {},
+  overrides: {
+    cwd?: string;
+    notify?: ViewerEnv["notify"];
+    editorCommand?: ViewerEnv["editorCommand"];
+    readText?: (
+      absolutePath: string,
+    ) => string | undefined | Promise<string | undefined>;
+    editInEditor?: (
+      editor: string,
+      absolutePath: string,
+    ) => number | Promise<number>;
+    recapture?: () => DiffFile[] | Promise<DiffFile[]>;
+  } = {},
 ): ViewerEnv & { notifications: Notifications } {
   const notifications: Notifications = [];
-  return Object.assign(
-    {
-      cwd: "/repo",
-      notify: (message: string, type?: string) => {
+  const env = {
+    cwd: overrides.cwd ?? "/repo",
+    notify:
+      overrides.notify ??
+      ((message: string, type?: string) => {
         notifications.push({ message, type: type ?? "info" });
-      },
-      editorCommand: () => {
+      }),
+    editorCommand:
+      overrides.editorCommand ??
+      (() => {
         throw new Error("not expected in this test");
-      },
-      readText: async () => {
-        throw new Error("not expected in this test");
-      },
-      editInEditor: async () => {
-        throw new Error("not expected in this test");
-      },
-      recapture: async () => {
-        throw new Error("not expected in this test");
-      },
-    } satisfies ViewerEnv,
-    { notifications },
-    overrides,
-  ) as ViewerEnv & { notifications: Notifications };
+      }),
+    readText: overrides.readText
+      ? async (absolutePath: string) => {
+          const text = await overrides.readText!(absolutePath);
+          return text;
+        }
+      : () => {
+          throw new Error("not expected in this test");
+        },
+    editInEditor: overrides.editInEditor
+      ? async (editor: string, absolutePath: string) => {
+          const exit = await overrides.editInEditor!(editor, absolutePath);
+          return exit;
+        }
+      : () => {
+          throw new Error("not expected in this test");
+        },
+    recapture: overrides.recapture
+      ? async () => {
+          const fresh = await overrides.recapture!();
+          return fresh;
+        }
+      : () => {
+          throw new Error("not expected in this test");
+        },
+  } satisfies ViewerEnv;
+
+  return { ...env, notifications };
 }
 
 function makeEditor(
@@ -79,8 +122,12 @@ function makeEditor(
   const applications: EditApplication[] = [];
   let removed = 0;
   const handlers: EditorHandlers = {
-    apply: (application) => applications.push(application),
-    remove: () => removed++,
+    apply: (application) => {
+      applications.push(application);
+    },
+    remove: () => {
+      removed++;
+    },
   };
   const { ui } = fakeUi(40);
   const editor = new Editor(() => current, ui, asker, env, handlers);
@@ -105,7 +152,7 @@ describe("Editor.open", () => {
     };
     const { asker } = makeAsker();
     let onDisk = "one\ntwo\nthree\n";
-    let editorPath: string | undefined;
+    const opened: { path?: string } = {};
     const fresh = textFile("f.ts", [
       {
         header: "@@ -1,3 +1,4 @@",
@@ -119,19 +166,19 @@ describe("Editor.open", () => {
     ]);
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async (p) => (p === "/repo/f.ts" ? onDisk : undefined),
-      editInEditor: async (_editor, p) => {
-        editorPath = p;
+      readText: (p) => (p === "/repo/f.ts" ? onDisk : undefined),
+      editInEditor: (_editor, p) => {
+        opened.path = p;
         onDisk = "one\ntwo\nthree\nfour\n";
         return 0;
       },
-      recapture: async () => [fresh],
+      recapture: () => [fresh],
     });
     const { editor, applications, removed } = makeEditor(current, asker, env);
 
     await editor.open();
 
-    expect(editorPath).toBe("/repo/f.ts");
+    expect(opened.path).toBe("/repo/f.ts");
     expect(removed()).toBe(0);
     expect(applications).toEqual([
       {
@@ -170,12 +217,12 @@ describe("Editor.open", () => {
     ]);
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\nextra\nbeta\n";
         return 0;
       },
-      recapture: async () => [fresh],
+      recapture: () => [fresh],
     });
     const { editor, applications } = makeEditor(current, asker, env);
 
@@ -183,7 +230,9 @@ describe("Editor.open", () => {
     await Promise.resolve();
 
     expect(calls[0]!.signal.aborted).toBe(false);
+
     calls[0]!.deltas("streaming");
+
     expect(freshLine.qa).toEqual({
       status: "asking",
       question: "why?",
@@ -213,9 +262,9 @@ describe("Editor.open", () => {
     let recaptures = 0;
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => "one\ntwo\nthree\n",
-      editInEditor: async () => 0,
-      recapture: async () => {
+      readText: () => "one\ntwo\nthree\n",
+      editInEditor: () => 0,
+      recapture: () => {
         recaptures++;
         return [];
       },
@@ -260,7 +309,7 @@ describe("Editor.open", () => {
     const { asker } = makeAsker();
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => undefined,
+      readText: () => {},
     });
     const { editor } = makeEditor(current, asker, env);
 
@@ -279,7 +328,7 @@ describe("Editor.open", () => {
       cursorLine: undefined,
     };
     const { asker } = makeAsker();
-    const env = stubEnv({ editorCommand: () => undefined });
+    const env = stubEnv({ editorCommand: () => {} });
     const { editor } = makeEditor(current, asker, env);
 
     await editor.open();
@@ -308,12 +357,12 @@ describe("Editor.open", () => {
     ]);
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\ntwo\nthree\nfour\n";
         return 3;
       },
-      recapture: async () => [fresh],
+      recapture: () => [fresh],
     });
     const { editor, applications } = makeEditor(current, asker, env);
 
@@ -343,12 +392,12 @@ describe("Editor.open", () => {
     let onDisk = "one\nbeta\n";
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\nbeta\nrewritten\n";
         return 0;
       },
-      recapture: async () => [],
+      recapture: () => [],
     });
     const { editor, applications, removed } = makeEditor(current, asker, env);
 
@@ -377,20 +426,21 @@ describe("Editor.open", () => {
     let onDisk = "one\ntwo\nthree\n";
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\ntwo\nthree\nedited\n";
         return 0;
       },
-      recapture: () => {
+      recapture: async () => {
         recaptureCalled = true;
-        return recaptureGate.promise;
+        const fresh = await recaptureGate.promise;
+        return fresh;
       },
     });
     const { editor, applications } = makeEditor(current, asker, env);
 
     // Let the flow run past the suspend so only the post-recapture
-    // checkpoint can bail; closing earlier would vacuously pass.
+    // Checkpoint can bail; closing earlier would vacuously pass.
     const flowing = editor.open();
     await drainUntil(() => recaptureCalled);
     editor.close();
@@ -401,7 +451,8 @@ describe("Editor.open", () => {
     await Promise.resolve();
 
     expect(applications).toEqual([]);
-    expect(calls[0]!.signal.aborted).toBe(false); // bail happens before reconcile
+    // Bail happens before reconcile
+    expect(calls[0]!.signal.aborted).toBe(false);
     expect(env.notifications).toEqual([]);
   });
 
@@ -418,26 +469,29 @@ describe("Editor.open", () => {
     let onDisk = "one\ntwo\n";
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\ntwo\nedited\n";
         return 0;
       },
-      recapture: () => {
+      recapture: async () => {
         recaptures++;
-        return recaptureGate.promise;
+        const fresh = await recaptureGate.promise;
+        return fresh;
       },
     });
     const { editor, applications } = makeEditor(current, asker, env);
 
     const first = editor.open();
-    await editor.open(); // second call: ignored while the first is running
+    // Second call: ignored while the first is running
+    await editor.open();
 
     recaptureGate.resolve([
       textFile("f.ts", [{ header: "@@", lines: [ctx("one", 1, 1)] }]),
     ]);
     await first;
     await Promise.resolve();
+
     expect(recaptures).toBe(1);
     expect(applications).toHaveLength(1);
     expect(env.notifications).toEqual([]);
@@ -454,8 +508,8 @@ describe("Editor.open", () => {
     let edits = 0;
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => "one\ntwo\n",
-      editInEditor: async () => {
+      readText: () => "one\ntwo\n",
+      editInEditor: () => {
         edits++;
         return 0;
       },
@@ -492,12 +546,12 @@ describe("Editor.open", () => {
     let onDisk = "one\ntwo\nthree\n";
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\ntwo\nthree\nedited\n";
         return 0;
       },
-      recapture: async () => [fresh],
+      recapture: () => [fresh],
     });
     const { editor, applications } = makeEditor(current, asker, env);
 
@@ -530,12 +584,12 @@ describe("Editor.open", () => {
     let onDisk = "one\none\n";
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\nX\n";
         return 0;
       },
-      recapture: async () => [fresh],
+      recapture: () => [fresh],
     });
     const { editor } = makeEditor(current, asker, env);
 
@@ -563,12 +617,12 @@ describe("Editor.open", () => {
     let onDisk = "one\ntwo\nthree\n";
     const env = stubEnv({
       editorCommand: () => "ed",
-      readText: async () => onDisk,
-      editInEditor: async () => {
+      readText: () => onDisk,
+      editInEditor: () => {
         onDisk = "one\ntwo\nthree\nfour\n";
         return 0;
       },
-      recapture: async () => {
+      recapture: () => {
         throw new Error("git exploded");
       },
     });

@@ -4,7 +4,10 @@ import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import { command, KeyTrie } from "./keymap";
 
-export type QuitCallbacks = { onConfirm: () => void; onCancel: () => void };
+export interface QuitCallbacks {
+  onConfirm: () => void;
+  onCancel: () => void;
+}
 
 export class QuitOverlay {
   readonly #theme: ExtensionTheme;
@@ -20,9 +23,15 @@ export class QuitOverlay {
         this.#active = false;
         this.#callbacks.onConfirm();
       }),
-      n: command(() => this.#cancel()),
-      escape: command(() => this.#cancel()),
-      "ctrl+c": command(() => this.#cancel()),
+      n: command(() => {
+        this.#cancel();
+      }),
+      escape: command(() => {
+        this.#cancel();
+      }),
+      "ctrl+c": command(() => {
+        this.#cancel();
+      }),
     });
   }
 
@@ -43,12 +52,16 @@ export class QuitOverlay {
       `${this.#theme.fg("dim", "│")}${this.#theme.bg("customMessageBg", ` ${padTo(message, innerWidth)} `)}${this.#theme.fg("dim", "│")}`,
       this.#theme.fg("dim", `╰${border}╯`),
     ];
-    if (width >= innerWidth + 4) return rows;
+    if (width >= innerWidth + 4) {
+      return rows;
+    }
     return rows.map((row) => sliceColumns(row, 0, width));
   }
 
   handleKey(key: KeyEvent): void {
-    if (!this.#active) return;
+    if (!this.#active) {
+      return;
+    }
     this.#keys.handleKey(key);
   }
 
