@@ -11,7 +11,6 @@ import {
   gutterWidths,
   moveCursor,
   restoredCursor,
-  scrollIntoView,
 } from "./review-model";
 import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
 
@@ -241,27 +240,6 @@ describe("clearComments", () => {
     expect(l3.oldLine).toBe(3);
   });
 });
-
-describe("scrollIntoView", () => {
-  test("cursor above the window snaps offset to it", () => {
-    expect(scrollIntoView(5, 2, 10)).toBe(2);
-  });
-
-  test("cursor inside the window leaves offset unchanged", () => {
-    expect(scrollIntoView(3, 7, 10)).toBe(3);
-    expect(scrollIntoView(5, 14, 10)).toBe(5); // last row of the window
-  });
-
-  test("cursor below the window scrolls to put it on the last row", () => {
-    expect(scrollIntoView(5, 15, 10)).toBe(6);
-    expect(scrollIntoView(0, 25, 10)).toBe(16);
-  });
-
-  test("negative result clamps to 0", () => {
-    expect(scrollIntoView(-3, -7, 10)).toBe(0);
-  });
-});
-
 describe("qa rows", () => {
   test("qa row sits after the annotation row when both exist", () => {
     const line = add("x", 1);

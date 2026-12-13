@@ -159,17 +159,3 @@ export function restoredCursor(
 
   return target;
 }
-
-export function scrollIntoView(
-  offset: number,
-  cursorRowIndex: number,
-  viewportRows: number,
-): number {
-  let next = offset;
-  if (cursorRowIndex < next) {
-    next = cursorRowIndex;
-  } else if (cursorRowIndex >= next + viewportRows) {
-    next = cursorRowIndex - viewportRows + 1;
-  }
-  return Math.max(0, next);
-}

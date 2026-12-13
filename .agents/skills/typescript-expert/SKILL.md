@@ -545,6 +545,12 @@ type UserUpdate = Partial<User>;
 - ✅ Leverage utility types
 - ✅ Use const assertions
 
+### Project Style Rules
+
+- ✅ Brace every `if`/`else`/`for`/`while` body — never a braceless single statement
+- ✅ Chain related branches as `if / else if / else` — never a sequence of independent `if` statements
+- ✅ No boolean parameters that admit invalid combinations — use an enum-like string-literal union or split the function per role
+
 ### Pre-Implementation Checklist
 
 #### Phase 1: Before Writing Code

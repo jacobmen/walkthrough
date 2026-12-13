@@ -4,7 +4,7 @@ import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import { type AskModel } from "./asker";
-import type { DiffFile } from "./diff";
+import type { DiffFile, DiffLine } from "./diff";
 import { type ViewerEnv } from "./editor";
 import { buildAnnotationsPrompt } from "./prompt";
 import { countComments } from "./review-model";
@@ -320,7 +320,7 @@ describe("cursor position restore across file switches", () => {
 
     viewer.render(80); // bodyRows = 37
     for (let i = 0; i < 40; i++) viewer.handleInput("j"); // cursor to row 40
-    viewer.render(80); // scrollIntoView moves the offset to 4
+    viewer.render(80); // scroll moves the offset to 4
     viewer.handleInput("k"); // cursor 39; offset stays 4
     const before = viewer.render(80);
 
@@ -718,7 +718,7 @@ describe("ask the model", () => {
     expect(out[qaAt]!.trimStart().startsWith("?")).toBe(true);
   });
 
-  test("a long single-line answer renders as one qa row cut to width", async () => {
+  test("a long single-line answer wraps across rows", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
     askLine(v.viewer, "why?");
@@ -732,11 +732,16 @@ describe("ask the model", () => {
 
     const out = v.viewer.render(80);
     const qaRows = out.filter(
-      (row) => row.startsWith("   ? ") || row.startsWith("     "),
+      (row) => row.startsWith("   ? ") || row.startsWith("   ↪ "),
     );
-    expect(qaRows.length).toBe(1);
-    expect(visibleWidth(qaRows[0]!)).toBeLessThanOrEqual(80);
+    expect(qaRows.length).toBeGreaterThanOrEqual(2);
     expect(qaRows[0]!.startsWith("   ? tok0")).toBe(true);
+    for (const row of qaRows) {
+      expect(visibleWidth(row)).toBeLessThanOrEqual(80);
+    }
+    for (const row of qaRows.slice(1)) {
+      expect(row.startsWith("   ↪ ")).toBe(true);
+    }
   });
 
   test("multi-line answers render one row per answer line", async () => {
@@ -753,8 +758,8 @@ describe("ask the model", () => {
     const out = v.viewer.render(80);
     const firstAt = out.findIndex((row) => row.startsWith("   ? - one"));
     expect(firstAt).toBeGreaterThan(-1);
-    expect(out[firstAt + 1]!.startsWith("     - two")).toBe(true);
-    expect(out[firstAt + 2]!.startsWith("     - three")).toBe(true);
+    expect(out[firstAt + 1]!.startsWith("   ↪ - two")).toBe(true);
+    expect(out[firstAt + 2]!.startsWith("   ↪ - three")).toBe(true);
   });
 
   test("rejection lands as a failed row with the error message", async () => {
@@ -1274,7 +1279,7 @@ describe("render shape", () => {
     expect(out.some((line) => line.includes("●"))).toBe(false);
   });
 
-  test("long annotation truncates to the viewport width", () => {
+  test("long annotation wraps within the viewport width", () => {
     const v = makeViewer();
     annotate(v.viewer, "x".repeat(90));
 
@@ -1292,6 +1297,146 @@ describe("render shape", () => {
 
     expect(v.lines[0]!.comment).toBe("first");
     expect(v.lines[1]!.comment).toBe("second");
+  });
+});
+
+describe("text wrapping", () => {
+  function viewerWith(lines: DiffLine[]): WalkthroughViewer {
+    const files: NonEmpty<DiffFile> = [
+      textFile("big.ts", [{ header: "@@", lines }]),
+    ];
+    const { ui } = fakeUi(40);
+    return new WalkthroughViewer(
+      files,
+      ui,
+      identityTheme(),
+      () => {},
+      rejectAsk(),
+      stubEnv(),
+    );
+  }
+
+  test("long diff lines hard-wrap with ↪ continuations, keeping every character", () => {
+    const content = `${"x".repeat(70)} ${"y".repeat(70)} ${"z".repeat(60)}`;
+    const viewer = viewerWith([add(content, 1)]);
+
+    const out = viewer.render(80);
+
+    const leadAt = out.findIndex((row) => row.startsWith(" 1   +"));
+    expect(leadAt).toBeGreaterThan(-1);
+    const chunks: string[] = [];
+    for (const row of out.slice(leadAt, leadAt + 3)) {
+      expect(visibleWidth(row)).toBeLessThanOrEqual(80);
+      chunks.push(row.slice(5));
+    }
+    expect(chunks.join("").trimEnd()).toBe(`+${content}`);
+    expect(out[leadAt + 1]).toMatch(/^ {3}↪ \S/);
+    expect(out[leadAt + 2]).toMatch(/^ {3}↪ \S/);
+  });
+
+  test("cursor highlight covers every physical line of a wrapped row; one j reaches the next logical row", () => {
+    const content = "w".repeat(190);
+    const viewer = viewerWith([add(content, 1), add("short", 2)]);
+
+    const before = viewer.render(80);
+    expect(visibleWidth(before[3]!)).toBe(80);
+    expect(visibleWidth(before[4]!)).toBe(80);
+    expect(visibleWidth(before[5]!)).toBe(80);
+    expect(visibleWidth(before[6]!)).toBeLessThan(80);
+
+    viewer.handleInput("j");
+    const after = viewer.render(80);
+    expect(visibleWidth(after[6]!)).toBe(80);
+    expect(visibleWidth(after[5]!)).toBeLessThan(80);
+  });
+
+  test("long annotation comments word-wrap between words", () => {
+    const v = makeViewer();
+    const text = Array.from({ length: 30 }, (_, i) => `word${i}`).join(" ");
+    annotate(v.viewer, text);
+
+    const out = v.viewer.render(80);
+
+    const lead = out.find((row) => row.startsWith("   ● "));
+    expect(lead).toBeDefined();
+    const rows = [lead!];
+    for (let i = out.indexOf(lead!) + 1; i < out.length; i++) {
+      if (!out[i]!.startsWith("   ↪ ")) break;
+      rows.push(out[i]!);
+    }
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    for (const row of rows) {
+      expect(visibleWidth(row)).toBeLessThanOrEqual(80);
+      expect(row.slice(5)).toMatch(/^word\d+( word\d+)*$/);
+    }
+    expect(rows.map((row) => row.slice(5)).join(" ")).toBe(text);
+  });
+
+  test("failed qa wraps with the error label on the lead row only", async () => {
+    const { ask, calls } = makeAskQueue();
+    const v = makeViewer(ask);
+    askLine(v.viewer, "why?");
+    await drainUntil(() => calls.length === 1);
+
+    const before = v.renderCount();
+    calls[0]!.reject(new Error(`boom ${"m".repeat(100)}`));
+    await drainUntil(() => v.renderCount() > before);
+
+    const out = v.viewer.render(80);
+    const leadAt = out.findIndex((row) => row.startsWith("   ? error: "));
+    expect(leadAt).toBeGreaterThan(-1);
+    expect(out[leadAt]!.includes("boom")).toBe(true);
+    const continuations: string[] = [];
+    for (let i = leadAt + 1; i < out.length; i++) {
+      if (!out[i]!.startsWith("   ↪ ")) break;
+      continuations.push(out[i]!.slice(5));
+    }
+    expect(continuations.length).toBeGreaterThan(0);
+    const tail = continuations.join(" ");
+    expect(tail).not.toContain("error:");
+    expect(tail).toContain("m".repeat(20));
+  });
+
+  test("a 5-screen-line row near the viewport bottom scrolls fully into view", () => {
+    const lines = Array.from({ length: 40 }, (_, i) =>
+      add(`line${i}`, (i % 9) + 1),
+    );
+    lines.push(add("w".repeat(374), 9));
+    const viewer = viewerWith(lines);
+
+    for (let i = 0; i < 40; i++) viewer.handleInput("j");
+    const out = viewer.render(80);
+
+    const wrapped = out.filter((row) => row.includes("wwww"));
+    expect(wrapped.length).toBe(5);
+    expect(wrapped[0]!.includes("+")).toBe(true);
+    for (const row of wrapped) {
+      expect(visibleWidth(row)).toBeLessThanOrEqual(80);
+    }
+  });
+
+  test("a row taller than the viewport keeps its top line visible", () => {
+    const lines = Array.from({ length: 60 }, (_, i) =>
+      add(`line${i}`, (i % 9) + 1),
+    );
+    lines.push(add("w".repeat(3000), 9));
+    const viewer = viewerWith(lines);
+
+    for (let i = 0; i < 60; i++) viewer.handleInput("j");
+    const out = viewer.render(80);
+
+    expect(out[2]!.includes(`+${"w".repeat(10)}`)).toBe(true);
+    expect(out[38]!.startsWith("   ↪ ")).toBe(true);
+    expect(out.some((row) => row.includes("line59"))).toBe(false);
+  });
+
+  test("render(1) on a narrow terminal does not throw", () => {
+    const viewer = viewerWith([add("alpha", 1), add("beta", 2)]);
+
+    expect(() => viewer.render(1)).not.toThrow();
+    const out = viewer.render(1);
+    expect(out.length).toBeGreaterThan(0);
+    expect(out.some((row) => row.includes("+"))).toBe(true);
   });
 });
 

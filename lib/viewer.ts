@@ -14,10 +14,12 @@ import {
   sliceColumns,
   truncate,
   visibleWidth,
+  wrap,
+  wrapChars,
 } from "@oh-my-pi/pi-tui/text/width";
 
 import { Asker, type AskModel } from "./asker";
-import { type DiffFile, diffLineNumber, type LineQa } from "./diff";
+import { type DiffFile, diffLineNumber } from "./diff";
 import { type EditApplication, Editor, type ViewerEnv } from "./editor";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import { command, type Keymap, KeyTrie, prefix } from "./keymap";
@@ -34,11 +36,12 @@ import {
   moveCursor,
   restoredCursor,
   type Row,
-  scrollIntoView,
 } from "./review-model";
 import { TextInputPopup } from "./text-input-popup";
 
 const ANNOTATION_MARKER = "●";
+const WRAP_MARKER = "↪";
+const PLACEHOLDER_TEXT = "binary file — not displayed";
 
 const STATUS_TONE = {
   info: "dim",
@@ -74,37 +77,99 @@ type BindingSpec =
   | { key: KeyId; label: string; description: string; run: () => void }
   | { key: KeyId; label: string; description: string; children: Keymap };
 
-/** One renderable screen line. */
-type ViewLine =
-  | { kind: "qaLead"; qa: LineQa; text: string }
-  | { kind: "qaMore"; qa: LineQa; text: string }
-  | { kind: "row"; row: Exclude<Row, { kind: "qa" }> };
+/** One logical row plus the screen-line chunks it renders as. */
+type ViewRow = { row: Row; lines: NonEmpty<string> };
 
-function expandView(rows: readonly Row[]): {
-  lines: ViewLine[];
-  starts: number[];
-} {
-  const lines: ViewLine[] = [];
-  const starts: number[] = [];
+type ChunkPosition = "lead" | "continuation";
 
+function wrapChunk(
+  text: string,
+  width: number,
+  mode: "word" | "chars",
+): NonEmpty<string> {
+  const wrapped = mode === "word" ? wrap(text, width) : wrapChars(text, width);
+  return wrapped.length > 0 ? (wrapped as NonEmpty<string>) : [""];
+}
+
+function expandView(rows: readonly Row[], width: number): ViewRow[] {
+  const { maxOld, maxNew } = gutterWidths(rows);
+  const contentWidth = Math.max(1, width - (maxOld + maxNew + 4));
+  const bareWidth = Math.max(1, width);
+
+  const viewRows: ViewRow[] = [];
   for (const row of rows) {
-    starts.push(lines.length);
+    if (row.kind === "diffLine") {
+      const prefix =
+        row.line.kind === "add" ? "+" : row.line.kind === "del" ? "-" : " ";
 
-    if (row.kind === "qa") {
-      const content = row.qa.status === "failed" ? row.qa.error : row.qa.text;
-      displayLines(content).forEach((text, index) => {
-        lines.push({
-          kind: index === 0 ? "qaLead" : "qaMore",
-          qa: row.qa,
-          text,
-        });
+      viewRows.push({
+        row,
+        lines: wrapChunk(
+          `${prefix}${singleLine(row.line.content)}`,
+          contentWidth,
+          "chars",
+        ),
       });
+    } else if (row.kind === "annotation") {
+      viewRows.push({
+        row,
+        lines: wrapChunk(singleLine(row.text), contentWidth, "word"),
+      });
+    } else if (row.kind === "qa") {
+      const qa = row.qa;
+      const chunks: string[] = [];
+      const source =
+        qa.status === "failed" ? displayLines(qa.error) : displayLines(qa.text);
+
+      for (const [index, text] of source.entries()) {
+        const labeled =
+          qa.status === "failed" && index === 0 ? `error: ${text}` : text;
+        chunks.push(...wrapChunk(labeled, contentWidth, "word"));
+      }
+
+      viewRows.push({
+        row,
+        lines: chunks.length > 0 ? (chunks as NonEmpty<string>) : [""],
+      });
+    } else if (row.kind === "hunkHeader") {
+      viewRows.push({ row, lines: wrapChunk(row.header, bareWidth, "chars") });
     } else {
-      lines.push({ kind: "row", row });
+      viewRows.push({
+        row,
+        lines: wrapChunk(PLACEHOLDER_TEXT, bareWidth, "chars"),
+      });
     }
   }
+  return viewRows;
+}
 
-  return { lines, starts };
+function startOf(viewRows: readonly ViewRow[], index: number): number {
+  let start = 0;
+  for (let i = 0; i < index; i++) start += viewRows[i]!.lines.length;
+  return start;
+}
+
+function scrollIntoViewRows(
+  offset: number,
+  firstLine: number,
+  lineCount: number,
+  viewportRows: number,
+): number {
+  const last = firstLine + lineCount - 1;
+
+  if (lineCount <= viewportRows) {
+    if (firstLine < offset) {
+      return firstLine;
+    } else if (last >= offset + viewportRows) {
+      return Math.max(0, Math.min(firstLine, last - viewportRows + 1));
+    } else {
+      return offset;
+    }
+  } else if (firstLine < offset || firstLine >= offset + viewportRows) {
+    return Math.max(0, firstLine);
+  }
+
+  return offset;
 }
 
 function helpEntries(bindings: readonly BindingSpec[]): HelpEntry[] {
@@ -399,32 +464,60 @@ export class WalkthroughViewer implements ExtensionRows {
 
     const entry = this.#current;
     const { rows: fileRows, cursorRows } = entry;
-    const view = expandView(fileRows);
+    const viewRows = expandView(fileRows, width);
 
     const cursorEntry = cursorRows[entry.cursor];
-    entry.scrollOffset = scrollIntoView(
+    const firstLine =
+      cursorEntry === undefined ? 0 : startOf(viewRows, cursorEntry.rowIndex);
+    const lineCount =
+      cursorEntry === undefined
+        ? 1
+        : viewRows[cursorEntry.rowIndex]!.lines.length;
+    entry.scrollOffset = scrollIntoViewRows(
       entry.scrollOffset,
-      cursorEntry === undefined ? 0 : (view.starts[cursorEntry.rowIndex] ?? 0),
+      firstLine,
+      lineCount,
       bodyRows,
     );
 
     const { maxOld, maxNew } = gutterWidths(fileRows);
 
-    const end = Math.min(view.lines.length, entry.scrollOffset + bodyRows);
+    const windowEnd = entry.scrollOffset + bodyRows;
     const cursorRow = cursorEntry?.row;
-    for (const line of view.lines.slice(entry.scrollOffset, end)) {
-      if (line.kind === "row") {
-        rows.push(
-          this.#renderRow(
-            line.row,
-            line.row === cursorRow,
-            width,
-            maxOld,
-            maxNew,
-          ),
-        );
+
+    let physical = 0;
+    for (const viewRow of viewRows) {
+      const count = viewRow.lines.length;
+      const rowEnd = physical + count;
+
+      if (rowEnd <= entry.scrollOffset) {
+        physical = rowEnd;
+      } else if (physical >= windowEnd) {
+        break;
       } else {
-        rows.push(this.#renderQaLine(line, width, maxOld, maxNew));
+        for (const [chunkIndex, chunk] of viewRow.lines.entries()) {
+          const at = physical + chunkIndex;
+
+          if (at >= windowEnd) {
+            break;
+          } else if (at >= entry.scrollOffset) {
+            const rendered = this.#renderLine(
+              viewRow.row,
+              chunk,
+              chunkIndex === 0 ? "lead" : "continuation",
+              maxOld,
+              maxNew,
+            );
+            rows.push(
+              viewRow.row === cursorRow
+                ? fillBackground(rendered, width, (t) =>
+                    this.#theme.bg("selectedBg", t),
+                  )
+                : rendered,
+            );
+          }
+        }
+        physical = rowEnd;
       }
     }
 
@@ -513,74 +606,56 @@ export class WalkthroughViewer implements ExtensionRows {
     return visibleWidth(text) > width ? truncate(text, width) : text;
   }
 
-  #renderRow(
-    row: Exclude<Row, { kind: "qa" }>,
-    isCursor: boolean,
-    width: number,
+  #renderLine(
+    row: Row,
+    chunk: string,
+    position: ChunkPosition,
     maxOld: number,
     maxNew: number,
   ): string {
     const theme = this.#theme;
+    const lead = position === "lead";
     let text: string;
     if (row.kind === "placeholder") {
-      text = theme.fg("muted", "binary file — not displayed");
+      text = theme.fg("muted", chunk);
     } else if (row.kind === "hunkHeader") {
-      text = theme.fg("dim", row.header);
+      text = theme.fg("dim", chunk);
     } else if (row.kind === "annotation") {
       const gutter = " ".repeat(maxOld + 1 + maxNew);
-      const marked = theme.fg("accent", ANNOTATION_MARKER);
-      const comment = theme.fg("accent", singleLine(row.text));
-      text = `${gutter} ${marked} ${comment}`;
+      const marker = lead
+        ? theme.fg("accent", ANNOTATION_MARKER)
+        : theme.fg("dim", WRAP_MARKER);
+      text = `${gutter} ${marker} ${theme.fg("accent", chunk)}`;
+    } else if (row.kind === "qa") {
+      const tone =
+        row.qa.status === "asking"
+          ? "muted"
+          : row.qa.status === "answered"
+            ? "accent"
+            : "error";
+      const gutter = " ".repeat(maxOld + 1 + maxNew);
+      const marker = lead ? theme.fg(tone, "?") : theme.fg("dim", WRAP_MARKER);
+      text = `${gutter} ${marker} ${theme.fg(tone, chunk)}`;
     } else {
       const line = row.line;
-      const oldNo = line.kind === "add" ? "" : String(line.oldLine);
-      const newNo = line.kind === "del" ? "" : String(line.newLine);
-      const gutter = oldNo.padStart(maxOld) + " " + newNo.padStart(maxNew);
-      const marker =
-        line.comment !== undefined
+      const gutter = lead
+        ? `${(line.kind === "add" ? "" : String(line.oldLine)).padStart(maxOld)} ${(line.kind === "del" ? "" : String(line.newLine)).padStart(maxNew)}`
+        : " ".repeat(maxOld + 1 + maxNew);
+      const marker = lead
+        ? line.comment !== undefined
           ? theme.fg("accent", ANNOTATION_MARKER)
-          : " ";
-      const prefix =
-        line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
-      const content = singleLine(line.content);
+          : " "
+        : theme.fg("dim", WRAP_MARKER);
       const colored =
         line.kind === "add"
-          ? theme.fg("success", prefix + content)
+          ? theme.fg("success", chunk)
           : line.kind === "del"
-            ? theme.fg("error", prefix + content)
-            : prefix + content;
+            ? theme.fg("error", chunk)
+            : chunk;
       text = `${gutter} ${marker} ${colored}`;
     }
 
-    // Truncate to width first (ANSI-aware); the cursor fill pads to full width.
-    let lineText = visibleWidth(text) > width ? truncate(text, width) : text;
-    if (isCursor) {
-      lineText = fillBackground(lineText, width, (t) =>
-        theme.bg("selectedBg", t),
-      );
-    }
-    return lineText;
-  }
-
-  #renderQaLine(
-    line: { kind: "qaLead" | "qaMore"; qa: LineQa; text: string },
-    width: number,
-    maxOld: number,
-    maxNew: number,
-  ): string {
-    const theme = this.#theme;
-    const tone =
-      line.qa.status === "asking"
-        ? "muted"
-        : line.qa.status === "answered"
-          ? "accent"
-          : "error";
-    const label =
-      line.qa.status === "failed" && line.kind === "qaLead" ? "error: " : "";
-    const gutter = " ".repeat(maxOld + 1 + maxNew);
-    const lead = line.kind === "qaLead" ? `${theme.fg(tone, "?")} ` : "  ";
-    const text = `${gutter} ${lead}${theme.fg(tone, label + line.text)}`;
-    return visibleWidth(text) > width ? truncate(text, width) : text;
+    return text;
   }
 
   #moveCursor(delta: number): void {
