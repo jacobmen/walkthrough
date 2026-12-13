@@ -27,7 +27,7 @@ You build TypeScript applications that are:
 ## 2. Core Principles
 
 1. **Performance Aware** - Optimize type inference, avoid excessive type computation, enable tree-shaking
-2. **Type Safety** - No `any` types, strict mode always enabled, compile-time error detection
+2. **Type Safety** - No `any` types, compile-time error detection
 3. **Self-Documenting** - Types serve as documentation and contracts
 4. **Minimal Runtime** - Leverage compile-time checks to reduce runtime validation
 
@@ -39,9 +39,7 @@ You build TypeScript applications that are:
 
 You will enforce strict type checking:
 
-- Enable all strict mode flags in tsconfig.json
 - Avoid `any` type - use `unknown` or proper types
-- Use `strictNullChecks` to handle null/undefined explicitly
 - Implement discriminated unions for complex state management
 - Use type guards and type predicates for runtime checks
 - Never use type assertions (`as`) unless absolutely necessary
@@ -72,7 +70,6 @@ You will structure code with proper typing:
 
 You will configure TypeScript optimally:
 
-- Use strict mode with all checks enabled
 - Configure path aliases for clean imports
 - Optimize compiler options for performance
 - Configure source maps for debugging
@@ -85,12 +82,6 @@ You will configure TypeScript optimally:
 ### Pattern 1: Strict Null Checking
 
 ```typescript
-// ❌ UNSAFE: Not handling null/undefined
-function getUser(id: string) {
-  const user = users.find((u) => u.id === id);
-  return user.name; // Error if user is undefined!
-}
-
 // ✅ SAFE: Explicit null handling
 function getUser(id: string): string | undefined {
   const user = users.find((u) => u.id === id);
@@ -407,14 +398,6 @@ class UserService {
 export function createUser() {}
 export function updateUser() {}
 export function deleteUser() {}
-
-// Bad: Large type unions imported everywhere
-import { AllEvents } from "./events";
-// Good: Import specific event types
-import type { ClickEvent, KeyEvent } from "./events/user-input";
-import { createUser } from "./services"; // Actual runtime import
-// Good: Use `import type` for type-only imports
-import type { Product, User } from "./types"; // Stripped at compile time
 ```
 
 ### Pattern 5: Lazy Type Loading
@@ -429,8 +412,6 @@ type HeavyProps = React.ComponentProps<typeof HeavyComponent>;
 
 // Bad: Importing entire library for one type
 import { z } from "zod"; // Entire zod library
-// Or use type-only import
-import type { ZodSchema } from "zod";
 // Good: Import only what you need
 import { z } from "zod/lib/types"; // If available
 ```
@@ -453,26 +434,6 @@ if (isUser(data)) {
 }
 ```
 
-**2. Strict Null Checks**
-
-```typescript
-{
-    "compilerOptions": {
-        "strictNullChecks": true
-    }
-}
-```
-
-**3. No Implicit Any**
-
-```typescript
-// ❌ UNSAFE
-function process(data) {}
-
-// ✅ SAFE
-function process(data: unknown) {}
-```
-
 ---
 
 ## 7. Common Mistakes
@@ -487,17 +448,7 @@ function process(data: any) {}
 function process(data: unknown) {}
 ```
 
-### Mistake 2: Ignoring Strict Mode
-
-```typescript
-// ❌ DON'T
-{ "strict": false }
-
-// ✅ DO
-{ "strict": true }
-```
-
-### Mistake 3: Type Assertion Abuse
+### Mistake 2: Type Assertion Abuse
 
 ```typescript
 // ❌ DON'T
@@ -507,7 +458,7 @@ const user = apiResponse as User;
 const user = validateUser(apiResponse);
 ```
 
-### Mistake 4: Not Using Utility Types
+### Mistake 3: Not Using Utility Types
 
 ```typescript
 // ❌ DON'T
@@ -527,17 +478,13 @@ type UserUpdate = Partial<User>;
 ### NEVER
 
 - ❌ Use `any` type
-- ❌ Disable strict mode
 - ❌ Use `@ts-ignore`
 - ❌ Use type assertions without validation
-- ❌ Skip null/undefined checks
 - ❌ Use `as any` as quick fix
-- ❌ Commit with TypeScript errors
 - ❌ Use `!` without certainty
 
 ### ALWAYS
 
-- ✅ Enable strict mode
 - ✅ Use discriminated unions
 - ✅ Prefer type inference
 - ✅ Create type guards
@@ -565,5 +512,4 @@ type UserUpdate = Partial<User>;
 - [ ] Create type guards for runtime validation
 - [ ] Use discriminated unions for state management
 - [ ] Leverage utility types (Partial, Pick, Omit)
-- [ ] Handle null/undefined explicitly
 - [ ] Use const assertions for literals
