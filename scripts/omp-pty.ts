@@ -47,12 +47,12 @@
 import { readFileSync } from "node:fs";
 
 export interface Step {
-  wait?: string;
-  keys?: string;
+  readonly wait?: string;
+  readonly keys?: string;
   /** Sent one character per write with a 20ms gap, like a human typing. */
-  type?: string;
-  delayMs?: number;
-  timeoutMs?: number;
+  readonly type?: string;
+  readonly delayMs?: number;
+  readonly timeoutMs?: number;
 }
 
 const ANSI =
@@ -150,12 +150,12 @@ export function lastFrame(raw: string, rows: number): string[] {
 }
 
 export interface SessionOptions {
-  command: string;
-  args?: string[];
-  cwd?: string;
-  cols?: number;
-  rows?: number;
-  env?: Record<string, string>;
+  readonly command: string;
+  readonly args?: readonly string[] | undefined;
+  readonly cwd?: string | undefined;
+  readonly cols?: number | undefined;
+  readonly rows?: number | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
 }
 
 export class PtySession {
@@ -249,19 +249,19 @@ export class PtySession {
 }
 
 export type RunOptions = SessionOptions & {
-  steps: Step[];
-  stepTimeoutMs?: number;
-  deadlineMs?: number;
-  settleMs?: number;
-  endKeys?: string;
+  readonly steps: readonly Step[];
+  readonly stepTimeoutMs?: number | undefined;
+  readonly deadlineMs?: number | undefined;
+  readonly settleMs?: number | undefined;
+  readonly endKeys?: string | undefined;
 };
 
 export interface RunResult {
-  raw: string;
-  screen: string[];
-  exitCode: number;
+  readonly raw: string;
+  readonly screen: readonly string[];
+  readonly exitCode: number;
   /** Set when a step timed out or the deadline hit; the session was killed. */
-  error?: string;
+  readonly error?: string;
 }
 
 export async function runPtySession(options: RunOptions): Promise<RunResult> {
@@ -344,11 +344,11 @@ Steps JSON: array of {"wait"?: string, "keys"?: string, "type"?: string, "delayM
 Each step needs a "wait", "keys", or "type". Screen size defaults to 100x40.
 `;
 
-export function validateSteps(steps: unknown): Step[] {
+export function validateSteps(steps: unknown): readonly Step[] {
   if (!Array.isArray(steps)) {
     throw new TypeError("steps must be an array");
   }
-  return steps.map((step, index) => {
+  return steps.map((step, index): Step => {
     if (typeof step !== "object" || step === null) {
       throw new Error(`step ${index} must be an object`);
     }
@@ -359,7 +359,13 @@ export function validateSteps(steps: unknown): Step[] {
     }
     validateStepFields(fields, index);
     const valid = fields as Step;
-    const parsed: Step = {};
+    const parsed: {
+      wait?: string;
+      keys?: string;
+      type?: string;
+      delayMs?: number;
+      timeoutMs?: number;
+    } = {};
     if (valid.wait !== undefined) {
       parsed.wait = valid.wait;
     }
@@ -379,7 +385,7 @@ export function validateSteps(steps: unknown): Step[] {
 }
 
 function validateStepFields(
-  fields: Record<string, unknown>,
+  fields: Readonly<Record<string, unknown>>,
   index: number,
 ): void {
   const { wait, keys, type, delayMs, timeoutMs } = fields;
@@ -406,7 +412,7 @@ function validateStepFields(
   }
 }
 
-type Config = RunOptions & { logPath: string };
+type Config = RunOptions & { readonly logPath: string };
 
 function number(value: string, flag: string): number {
   const parsed = Number(value);
@@ -424,13 +430,18 @@ function nonNegative(value: string, flag: string): number {
   return parsed;
 }
 
-function parseArgs(argv: string[]): Config {
-  const config: Config = {
-    command: "omp",
-    args: [],
-    steps: [],
-    logPath: `/tmp/omp-pty-${Date.now()}.log`,
-  };
+function parseArgs(argv: readonly string[]): Config {
+  const options: {
+    cwd?: string;
+    cols?: number;
+    rows?: number;
+    logPath: string;
+    steps: readonly Step[];
+    stepTimeoutMs?: number;
+    deadlineMs?: number;
+    endKeys?: string;
+    settleMs?: number;
+  } = { logPath: `/tmp/omp-pty-${Date.now()}.log`, steps: [] };
   const rest: string[] = [];
   let i = 0;
   let arg = "";
@@ -444,44 +455,46 @@ function parseArgs(argv: string[]): Config {
     arg = argv[i]!;
     switch (arg) {
       case "--cwd": {
-        config.cwd = next();
+        options.cwd = next();
         break;
       }
       case "--cols": {
-        config.cols = number(next(), arg);
+        options.cols = number(next(), arg);
         break;
       }
       case "--rows": {
-        config.rows = number(next(), arg);
+        options.rows = number(next(), arg);
         break;
       }
       case "--log": {
-        config.logPath = next();
+        options.logPath = next();
         break;
       }
       case "--steps": {
-        const file = next();
-        config.steps = validateSteps(JSON.parse(readFileSync(file, "utf8")));
+        const raw = readFileSync(next(), "utf8");
+        const parsed: unknown = JSON.parse(raw);
+        options.steps = validateSteps(parsed);
         break;
       }
       case "--steps-json": {
-        config.steps = validateSteps(JSON.parse(next()));
+        const parsed: unknown = JSON.parse(next());
+        options.steps = validateSteps(parsed);
         break;
       }
       case "--step-timeout": {
-        config.stepTimeoutMs = number(next(), arg);
+        options.stepTimeoutMs = number(next(), arg);
         break;
       }
       case "--deadline": {
-        config.deadlineMs = number(next(), arg);
+        options.deadlineMs = number(next(), arg);
         break;
       }
       case "--end-keys": {
-        config.endKeys = next();
+        options.endKeys = next();
         break;
       }
       case "--settle-ms": {
-        config.settleMs = nonNegative(next(), arg);
+        options.settleMs = nonNegative(next(), arg);
         break;
       }
       case "--": {
@@ -494,18 +507,26 @@ function parseArgs(argv: string[]): Config {
       }
     }
   }
-  if (config.steps.length === 0) {
+  if (options.steps.length === 0) {
     throw new Error("no steps: pass --steps or --steps-json");
   }
   const [command, ...args] = rest;
-  if (command !== undefined) {
-    config.command = command;
-    config.args = args;
-  }
-  return config;
+  return {
+    command: command ?? "omp",
+    args: command === undefined ? [] : args,
+    cwd: options.cwd,
+    cols: options.cols,
+    rows: options.rows,
+    logPath: options.logPath,
+    steps: options.steps,
+    stepTimeoutMs: options.stepTimeoutMs,
+    deadlineMs: options.deadlineMs,
+    endKeys: options.endKeys,
+    settleMs: options.settleMs,
+  };
 }
 
-function parseConfig(argv: string[]): Config | null {
+function parseConfig(argv: readonly string[]): Config | null {
   try {
     return parseArgs(argv);
   } catch (error) {

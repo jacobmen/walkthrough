@@ -4,20 +4,36 @@ import type { KeyEvent } from "@oh-my-pi/pi-tui/events";
 export const anyKey: unique symbol = Symbol("anyKey");
 
 export interface KeyCommand {
-  kind: "command";
-  run: () => void;
+  readonly kind: "command";
+  readonly run: () => void;
 }
 export interface KeyPrefix {
-  kind: "prefix";
-  children: Keymap;
+  readonly kind: "prefix";
+  readonly children: Keymap;
 }
 export interface KeyCatchAll {
-  kind: "catch-all";
-  run: (key: KeyEvent) => void;
+  readonly kind: "catch-all";
+  readonly run: (key: KeyEvent) => void;
 }
-export type Keymap = Partial<Record<KeyId, KeyCommand | KeyPrefix>> & {
-  [anyKey]?: KeyCatchAll;
+export type Keymap = Readonly<
+  Partial<Record<KeyId, KeyCommand | KeyPrefix>>
+> & {
+  readonly [anyKey]?: KeyCatchAll;
 };
+
+export function keymapOf(
+  entries: readonly (readonly [KeyId, KeyCommand | KeyPrefix])[],
+  fallback?: KeyCatchAll,
+): Keymap {
+  const keymap: Partial<Record<KeyId, KeyCommand | KeyPrefix>> = {};
+  for (const [key, node] of entries) {
+    keymap[key] = node;
+  }
+  if (fallback === undefined) {
+    return keymap;
+  }
+  return { ...keymap, [anyKey]: fallback };
+}
 
 export function command(run: () => void): KeyCommand {
   return { kind: "command", run };

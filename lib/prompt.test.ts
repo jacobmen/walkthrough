@@ -22,8 +22,7 @@ describe("buildAnnotationsPrompt", () => {
   });
 
   test("commented add line reports file, line number, snapshot, and comment; binary file skipped", () => {
-    const line = add("console.log(1)", 3);
-    line.comment = "fix this";
+    const line = add("console.log(1)", 3, { comment: "fix this" });
     const files = [
       textFile("diff.ts", [{ header: "@@", lines: [line] }]),
       binaryFile("logo.png"),
@@ -39,8 +38,7 @@ describe("buildAnnotationsPrompt", () => {
   });
 
   test("commented del line is marked removed with a minus snapshot", () => {
-    const line = del("old text", 2);
-    line.comment = "bring back";
+    const line = del("old text", 2, { comment: "bring back" });
 
     const out = buildAnnotationsPrompt([
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
@@ -51,8 +49,7 @@ describe("buildAnnotationsPrompt", () => {
   });
 
   test("commented context line has no snapshot prefix", () => {
-    const line = ctx("kept", 1, 1);
-    line.comment = "note";
+    const line = ctx("kept", 1, 1, { comment: "note" });
 
     const out = buildAnnotationsPrompt([
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
@@ -62,8 +59,7 @@ describe("buildAnnotationsPrompt", () => {
   });
 
   test("comments are trimmed", () => {
-    const line = add("x", 1);
-    line.comment = "  padded  ";
+    const line = add("x", 1, { comment: "  padded  " });
 
     const out = buildAnnotationsPrompt([
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
@@ -73,8 +69,7 @@ describe("buildAnnotationsPrompt", () => {
   });
 
   test("whitespace-only comments drop the line", () => {
-    const line = add("x", 1);
-    line.comment = "   ";
+    const line = add("x", 1, { comment: "   " });
 
     expect(
       buildAnnotationsPrompt([
@@ -84,10 +79,8 @@ describe("buildAnnotationsPrompt", () => {
   });
 
   test("comments from multiple files are grouped per file", () => {
-    const l1 = add("a", 1);
-    const l2 = add("b", 2);
-    l1.comment = "c1";
-    l2.comment = "c2";
+    const l1 = add("a", 1, { comment: "c1" });
+    const l2 = add("b", 2, { comment: "c2" });
 
     const out = buildAnnotationsPrompt([
       textFile("one.ts", [{ header: "@@", lines: [l1] }]),

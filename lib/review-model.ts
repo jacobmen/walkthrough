@@ -1,21 +1,21 @@
-import type { DiffFile, DiffLine, LineQa } from "./diff";
+import type { AskingQa, DiffFile, DiffHunk, DiffLine, LineQa } from "./diff";
 
 export type Row =
-  | { kind: "placeholder" }
-  | { kind: "hunkHeader"; header: string }
-  | { kind: "diffLine"; line: DiffLine }
-  | { kind: "annotation"; text: string }
-  | { kind: "qa"; qa: LineQa };
+  | { readonly kind: "placeholder" }
+  | { readonly kind: "hunkHeader"; readonly header: string }
+  | { readonly kind: "diffLine"; readonly line: DiffLine }
+  | { readonly kind: "annotation"; readonly text: string }
+  | { readonly kind: "qa"; readonly qa: LineQa };
 
 /** Cursor-navigable row: its position in `rows` plus the diffLine row itself. */
 export interface CursorRow {
-  rowIndex: number;
-  row: Extract<Row, { kind: "diffLine" }>;
+  readonly rowIndex: number;
+  readonly row: Extract<Row, { kind: "diffLine" }>;
 }
 
 export function buildRows(file: DiffFile): {
-  rows: Row[];
-  cursorRows: CursorRow[];
+  rows: readonly Row[];
+  cursorRows: readonly CursorRow[];
 } {
   const rows: Row[] = [];
   if (file.kind === "binary") {
@@ -95,43 +95,125 @@ export function countComments(files: readonly DiffFile[]): number {
   return count;
 }
 
-export function applyComment(line: DiffLine, raw: string): void {
-  const trimmed = raw.trim();
-  if (trimmed) {
-    line.comment = trimmed;
-  } else {
-    delete line.comment;
+function replaceWhere<T>(
+  items: readonly T[],
+  matches: (item: T) => boolean,
+  update: (item: T) => T,
+): readonly T[] {
+  let firstChanged = items.length;
+  for (const [index, item] of items.entries()) {
+    if (matches(item)) {
+      firstChanged = index;
+      break;
+    }
   }
+  if (firstChanged === items.length) {
+    return items;
+  }
+  const out = [...items];
+  for (const [index, item] of items.entries()) {
+    if (index >= firstChanged && matches(item)) {
+      out[index] = update(item);
+    }
+  }
+  return out;
 }
 
-export function clearComments(files: readonly DiffFile[]): void {
-  for (const file of files) {
+function updateLines(
+  files: readonly DiffFile[],
+  matches: (line: DiffLine) => boolean,
+  update: (line: DiffLine) => DiffLine,
+): readonly DiffFile[] {
+  const nextFiles = files.map((file): DiffFile => {
     if (file.kind !== "text") {
-      continue;
+      return file;
     }
-    for (const hunk of file.hunks) {
-      for (const line of hunk.lines) {
-        delete line.comment;
-      }
-    }
-  }
+    const nextHunks = file.hunks.map((hunk): DiffHunk => {
+      const nextLines = replaceWhere(hunk.lines, matches, update);
+      return nextLines === hunk.lines ? hunk : { ...hunk, lines: nextLines };
+    });
+    const unchanged = nextHunks.every(
+      (hunk, index) => hunk === file.hunks[index],
+    );
+    return unchanged ? file : { ...file, hunks: nextHunks };
+  });
+  const allUnchanged = nextFiles.every((file, index) => file === files[index]);
+  return allUnchanged ? files : nextFiles;
 }
 
-export function clearAnswers(files: readonly DiffFile[]): void {
-  for (const file of files) {
-    if (file.kind !== "text") {
-      continue;
-    }
-    for (const hunk of file.hunks) {
-      for (const line of hunk.lines) {
-        delete line.qa;
+export function setComment(
+  files: readonly DiffFile[],
+  line: DiffLine,
+  comment: string | undefined,
+): readonly DiffFile[] {
+  return updateLines(
+    files,
+    (candidate) => candidate === line,
+    (target) => {
+      if (comment === undefined) {
+        const { comment: _comment, ...rest } = target;
+        return rest;
       }
-    }
-  }
+      return { ...target, comment };
+    },
+  );
+}
+
+export function setLineQa(
+  files: readonly DiffFile[],
+  line: DiffLine,
+  qa: LineQa | undefined,
+): readonly DiffFile[] {
+  return updateLines(
+    files,
+    (candidate) => candidate === line,
+    (target) => {
+      if (qa === undefined) {
+        const { qa: _qa, ...rest } = target;
+        return rest;
+      }
+      return { ...target, qa };
+    },
+  );
+}
+
+/** Replaces `previous` (matched by object identity) with `next` wherever it is the line's qa. */
+export function retargetQa(
+  files: readonly DiffFile[],
+  previous: LineQa,
+  next: LineQa,
+): readonly DiffFile[] {
+  return updateLines(
+    files,
+    (line) => line.qa === previous,
+    (line) => ({ ...line, qa: next }),
+  );
+}
+
+export function stripComments(files: readonly DiffFile[]): readonly DiffFile[] {
+  return updateLines(
+    files,
+    (line) => line.comment !== undefined,
+    (line) => {
+      const { comment: _comment, ...rest } = line;
+      return rest;
+    },
+  );
+}
+
+export function stripAnswers(files: readonly DiffFile[]): readonly DiffFile[] {
+  return updateLines(
+    files,
+    (line) => line.qa !== undefined,
+    (line) => {
+      const { qa: _qa, ...rest } = line;
+      return rest;
+    },
+  );
 }
 
 /** Hunk-ordered lines carrying an annotation or an answer (text files only). */
-export function annotatedLines(file: DiffFile): DiffLine[] {
+export function annotatedLines(file: DiffFile): readonly DiffLine[] {
   if (file.kind !== "text") {
     return [];
   }
@@ -141,6 +223,16 @@ export function annotatedLines(file: DiffFile): DiffLine[] {
       if (line.comment !== undefined || line.qa !== undefined) {
         out.push(line);
       }
+    }
+  }
+  return out;
+}
+
+export function askingStates(lines: readonly DiffLine[]): readonly AskingQa[] {
+  const out: AskingQa[] = [];
+  for (const line of lines) {
+    if (line.qa?.status === "asking") {
+      out.push(line.qa);
     }
   }
   return out;

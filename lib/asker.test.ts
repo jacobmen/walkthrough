@@ -1,14 +1,26 @@
 import { describe, expect, test } from "bun:test";
 
 import { Asker, type AskModel, type ReadSource } from "./asker";
-import { add } from "./test-fixtures";
+import type { AskingQa, DiffFile, DiffLine, LineQa } from "./diff";
+import {
+  annotatedLines,
+  askingStates,
+  retargetQa,
+  setLineQa,
+} from "./review-model";
+import { add, textFile } from "./test-fixtures";
 
 interface AskCall {
-  prompt: string;
-  signal: AbortSignal;
-  deltas: (text: string) => void;
-  resolve: (reply: string) => void;
-  reject: (error: Error) => void;
+  readonly prompt: string;
+  readonly signal: AbortSignal;
+  readonly deltas: (text: string) => void;
+  readonly resolve: (reply: string) => void;
+  readonly reject: (error: { readonly message: string }) => void;
+}
+
+interface QaUpdate {
+  readonly previous: LineQa;
+  readonly next: LineQa;
 }
 
 /** Fake ask model: queued calls the test drives by hand. */
@@ -30,12 +42,75 @@ function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
 }
 
 /**
+ * Wires the emit contract the way the viewer does: every `(previous, next)`
+ * pair from `onQaUpdate` is collected and applied through the real
+ * `retargetQa` against the tree. `place` is the caller-owned ask-time write
+ * via `setLineQa`; the asker itself never touches the tree.
+ */
+function makeAsker(
+  ask: AskModel,
+  files: readonly DiffFile[],
+  readSource: ReadSource = async () => {
+    await Promise.resolve();
+    return "alpha\nbeta";
+  },
+) {
+  let tree = files;
+  const updates: QaUpdate[] = [];
+  const asker = new Asker(
+    ask,
+    {
+      onQaUpdate: (previous, next) => {
+        updates.push({ previous, next });
+        tree = retargetQa(tree, previous, next);
+      },
+    },
+    readSource,
+  );
+  return {
+    asker,
+    place: (line: DiffLine, qa: LineQa): void => {
+      tree = setLineQa(tree, line, qa);
+    },
+    tree: () => tree,
+    updates: () => updates,
+  };
+}
+
+function fixtureFiles(
+  path: string,
+  lines: readonly DiffLine[],
+): readonly DiffFile[] {
+  return [textFile(path, [{ header: "@@ -1,1 +1,1 @@", lines }])];
+}
+
+/** First line in the named file whose content matches, hunks in order. */
+function lineByContent(
+  tree: readonly DiffFile[],
+  path: string,
+  content: string,
+): DiffLine | undefined {
+  for (const file of tree) {
+    if (file.kind !== "text" || file.path !== path) {
+      continue;
+    }
+    for (const hunk of file.hunks) {
+      for (const line of hunk.lines) {
+        if (line.content === content) {
+          return line;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
  * Drains microtasks until the ask chain reaches the checked state; the ask
  * chain is pure promise work, so no wall-clock waiting is involved.
  */
 async function drainUntil(check: () => boolean): Promise<void> {
   for (let i = 0; i < 1000 && !check(); i++) {
-    // Draining microtasks is inherently sequential
     // eslint-disable-next-line no-await-in-loop
     await Promise.resolve();
   }
@@ -43,41 +118,20 @@ async function drainUntil(check: () => boolean): Promise<void> {
   expect(check()).toBe(true);
 }
 
-function makeAsker(
-  ask: AskModel,
-  readSource: ReadSource = async () => {
-    await Promise.resolve();
-    return "alpha\nbeta";
-  },
-) {
-  let stateChanges = 0;
-  let deltas = 0;
-  const asker = new Asker(
-    ask,
-    {
-      onStateChange: () => {
-        stateChanges++;
-      },
-      onDelta: () => {
-        deltas++;
-      },
-    },
-    readSource,
-  );
-  return { asker, stateChanges: () => stateChanges, deltas: () => deltas };
-}
-
 describe("Asker", () => {
-  test("ask queues the exact prompt and sets the line to asking", async () => {
+  test("ask queues the exact prompt and emits nothing before settling", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker, stateChanges, deltas } = makeAsker(ask);
     const line = add("alpha", 1);
+    const { asker, tree, place, updates } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line]),
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
 
-    asker.ask("a.ts", line, "why?");
-
-    expect(line.qa).toEqual({ status: "asking", question: "why?", text: "" });
-    expect(stateChanges()).toBe(1);
-    expect(deltas()).toBe(0);
+    expect(updates()).toHaveLength(0);
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toBe(initial);
 
     await drainUntil(() => calls.length === 1);
 
@@ -88,14 +142,20 @@ describe("Asker", () => {
 
   test("the second ask's model call starts only after the first settles", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker } = makeAsker(ask);
-    const l1 = add("alpha", 1);
-    const l2 = add("beta", 2);
-
-    asker.ask("a.ts", l1, "q1");
+    const line1 = add("alpha", 1);
+    const line2 = add("beta", 2);
+    const { asker, tree, place } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line1, line2]),
+    );
+    const q1: AskingQa = { status: "asking", question: "q1", text: "" };
+    place(line1, q1);
+    asker.ask("a.ts", line1, q1, "q1");
     await drainUntil(() => calls.length === 1);
 
-    asker.ask("a.ts", l2, "q2");
+    const q2: AskingQa = { status: "asking", question: "q2", text: "" };
+    place(line2, q2);
+    asker.ask("a.ts", line2, q2, "q2");
 
     expect(calls.length).toBe(1);
 
@@ -103,79 +163,106 @@ describe("Asker", () => {
     await drainUntil(() => calls.length === 2);
 
     expect(calls[1]!.prompt).toContain("Question: q2");
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
+      status: "answered",
+      question: "q1",
+      text: "a1",
+    });
   });
 
-  test("deltas grow the text and fire onDelta, not onStateChange", async () => {
+  test("deltas stream into the tree through retargetQa", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker, stateChanges, deltas } = makeAsker(ask);
     const line = add("alpha", 1);
-
-    asker.ask("a.ts", line, "why?");
+    const { asker, tree, place, updates } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line]),
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
     await drainUntil(() => calls.length === 1);
 
     calls[0]!.deltas("partial ");
     calls[0]!.deltas("answer");
 
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "asking",
       question: "why?",
       text: "partial answer",
     });
-    expect(deltas()).toBe(2);
-    expect(stateChanges()).toBe(1);
+    expect(updates()).toHaveLength(2);
+    expect(updates()[0]!.previous).toBe(initial);
+    expect(updates()[0]!.next).toEqual({
+      status: "asking",
+      question: "why?",
+      text: "partial ",
+    });
+    expect(updates()[1]!.previous).toBe(updates()[0]!.next);
   });
 
-  test("a settled reply lands as answered with trimmed text and fires onStateChange", async () => {
+  test("a settled reply lands as answered with trimmed text", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker, stateChanges } = makeAsker(ask);
     const line = add("alpha", 1);
-
-    asker.ask("a.ts", line, "why?");
+    const { asker, tree, place, updates } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line]),
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
     await drainUntil(() => calls.length === 1);
 
     calls[0]!.resolve("  reply  ");
-    await drainUntil(() => line.qa?.status === "answered");
+    await drainUntil(
+      () => lineByContent(tree(), "a.ts", "alpha")?.qa?.status === "answered",
+    );
 
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "answered",
       question: "why?",
       text: "reply",
     });
-    // Queue + transition
-    expect(stateChanges()).toBe(2);
+    // One settle emit; the ask-time transition is the caller's place().
+    expect(updates()).toHaveLength(1);
+    expect(updates()[0]!.previous).toBe(initial);
   });
 
-  test("a rejection lands as failed with the error message", async () => {
+  test("a rejected model call lands as failed with the error message", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker, stateChanges } = makeAsker(ask);
     const line = add("alpha", 1);
-
-    asker.ask("a.ts", line, "why?");
+    const { asker, tree, place } = makeAsker(ask, fixtureFiles("a.ts", [line]));
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
     await drainUntil(() => calls.length === 1);
 
     calls[0]!.reject(new Error("boom"));
-    await drainUntil(() => line.qa?.status === "failed");
+    await drainUntil(
+      () => lineByContent(tree(), "a.ts", "alpha")?.qa?.status === "failed",
+    );
 
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "failed",
       question: "why?",
       error: "boom",
     });
-    expect(stateChanges()).toBe(2);
   });
 
   test("an empty reply lands as failed with the empty-answer error", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker } = makeAsker(ask);
     const line = add("alpha", 1);
-
-    asker.ask("a.ts", line, "why?");
+    const { asker, tree, place } = makeAsker(ask, fixtureFiles("a.ts", [line]));
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
     await drainUntil(() => calls.length === 1);
 
     calls[0]!.resolve("   ");
-    await drainUntil(() => line.qa?.status === "failed");
+    await drainUntil(
+      () => lineByContent(tree(), "a.ts", "alpha")?.qa?.status === "failed",
+    );
 
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "failed",
       question: "why?",
       error: "model returned an empty answer",
@@ -184,13 +271,20 @@ describe("Asker", () => {
 
   test("an unreadable source fails the ask without calling the model", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker } = makeAsker(ask, async () => {});
     const line = add("alpha", 1);
+    const { asker, tree, place } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line]),
+      async () => {},
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
+    await drainUntil(
+      () => lineByContent(tree(), "a.ts", "alpha")?.qa?.status === "failed",
+    );
 
-    asker.ask("a.ts", line, "why?");
-    await drainUntil(() => line.qa?.status === "failed");
-
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "failed",
       question: "why?",
       error: "could not read a.ts",
@@ -201,48 +295,68 @@ describe("Asker", () => {
   test("a throwing readSource fails the ask and does not poison the chain", async () => {
     const { ask, calls } = makeAskQueue();
     let fail = true;
-    const { asker } = makeAsker(ask, async () => {
-      if (fail) {
-        throw new Error("disk exploded");
-      }
-      await Promise.resolve();
-      return "alpha\nbeta";
-    });
     const line = add("alpha", 1);
+    const line2 = add("beta", 2);
+    const { asker, tree, place } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line, line2]),
+      async () => {
+        if (fail) {
+          throw new Error("disk exploded");
+        }
+        await Promise.resolve();
+        return "alpha\nbeta";
+      },
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
+    await drainUntil(
+      () => lineByContent(tree(), "a.ts", "alpha")?.qa?.status === "failed",
+    );
 
-    asker.ask("a.ts", line, "why?");
-    await drainUntil(() => line.qa?.status === "failed");
-
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "failed",
       question: "why?",
       error: "could not read a.ts",
     });
 
     fail = false;
-    const line2 = add("beta", 2);
-    asker.ask("a.ts", line2, "next?");
+    const next: AskingQa = { status: "asking", question: "next?", text: "" };
+    place(line2, next);
+    asker.ask("a.ts", line2, next, "next?");
     await drainUntil(() => calls.length === 1);
 
     expect(calls[0]!.prompt).toContain("2 | beta");
   });
 
-  test("re-asking the same line ignores stale deltas and resolve", async () => {
+  test("a re-asked line's stale ask emits into the void", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker, stateChanges, deltas } = makeAsker(ask);
     const line = add("alpha", 1);
-
-    asker.ask("a.ts", line, "first?");
+    const { asker, tree, place, updates } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line]),
+    );
+    const first: AskingQa = { status: "asking", question: "first?", text: "" };
+    place(line, first);
+    asker.ask("a.ts", line, first, "first?");
     await drainUntil(() => calls.length === 1);
 
-    asker.ask("a.ts", line, "second?");
+    // The caller re-asks: a fresh initial replaces the first in the tree.
+    const replaced = lineByContent(tree(), "a.ts", "alpha")!;
+    const second: AskingQa = {
+      status: "asking",
+      question: "second?",
+      text: "",
+    };
+    place(replaced, second);
+    asker.ask("a.ts", replaced, second, "second?");
 
-    // Serialized behind the first
     expect(calls.length).toBe(1);
 
     calls[0]!.deltas("stale");
 
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "asking",
       question: "second?",
       text: "",
@@ -251,30 +365,34 @@ describe("Asker", () => {
     calls[0]!.resolve("stale answer");
     await drainUntil(() => calls.length === 2);
 
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "asking",
       question: "second?",
       text: "",
     });
-    // Both queues; stale settle fired nothing
-    expect(stateChanges()).toBe(2);
-    expect(deltas()).toBe(0);
+    // Stale delta and stale settle both emitted; retargetQa no-opped each.
+    expect(updates()).toHaveLength(2);
 
     calls[1]!.deltas("fresh");
 
-    expect(line.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "asking",
       question: "second?",
       text: "fresh",
     });
   });
 
-  test("abortPending aborts the signal; a rejected settle is swallowed silently", async () => {
+  test("abortPending aborts the signal; the aborted settle emits nothing", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker, stateChanges, deltas } = makeAsker(ask);
     const line = add("alpha", 1);
-
-    asker.ask("a.ts", line, "why?");
+    const other = add("beta", 2);
+    const { asker, tree, place, updates } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line, other]),
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
     await drainUntil(() => calls.length === 1);
 
     asker.abortPending();
@@ -282,93 +400,118 @@ describe("Asker", () => {
     expect(calls[0]!.signal.aborted).toBe(true);
 
     calls[0]!.reject(new Error("aborted"));
-    const line2 = add("beta", 2);
-    // Chain proves call 1 settled
-    asker.ask("b.ts", line2, "next?");
+    const next: AskingQa = { status: "asking", question: "next?", text: "" };
+    place(other, next);
+    // The follow-up ask proves the chain survived the aborted settle.
+    asker.ask("a.ts", other, next, "next?");
     await drainUntil(() => calls.length === 2);
 
-    expect(line.qa).toEqual({ status: "asking", question: "why?", text: "" });
-    expect(line2.qa).toEqual({ status: "asking", question: "next?", text: "" });
-    // Both queues; aborted settle fired nothing
-    expect(stateChanges()).toBe(2);
-    expect(deltas()).toBe(0);
+    expect(calls[1]!.signal.aborted).toBe(false);
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toBe(initial);
+    expect(lineByContent(tree(), "a.ts", "beta")?.qa).toBe(next);
+    expect(updates()).toHaveLength(0);
   });
 
-  test("retarget moves a streaming answer to the new line", async () => {
+  test("abortAsks aborts a never-delta'd initial state and emits nothing", async () => {
     const { ask, calls } = makeAskQueue();
-    const { asker } = makeAsker(ask);
-    const from = add("alpha", 1);
-    const to = add("alpha", 2);
-
-    asker.ask("a.ts", from, "why?");
+    const line = add("alpha", 1);
+    const other = add("beta", 2);
+    const { asker, tree, place, updates } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line, other]),
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
     await drainUntil(() => calls.length === 1);
 
-    asker.retarget(from, to);
+    const file = tree().find((candidate) => candidate.path === "a.ts");
+    const states = askingStates(annotatedLines(file!));
 
-    // One state object, now displayed on the new line
-    expect(to.qa).toBe(from.qa);
+    expect(states).toEqual([initial]);
+    // The tree still holds the very object the ask was keyed by.
+    expect(states[0]).toBe(initial);
+
+    asker.abortAsks(states);
+
+    expect(calls[0]!.signal.aborted).toBe(true);
+
+    calls[0]!.resolve("late");
+    const fresh: AskingQa = { status: "asking", question: "fresh?", text: "" };
+    place(other, fresh);
+    asker.ask("a.ts", other, fresh, "fresh?");
+    await drainUntil(() => calls.length === 2);
+
+    expect(calls[1]!.signal.aborted).toBe(false);
+
+    calls[1]!.resolve("ok");
+    await drainUntil(
+      () => lineByContent(tree(), "a.ts", "beta")?.qa?.status === "answered",
+    );
+
+    expect(updates()).toHaveLength(1);
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toBe(initial);
+    expect(lineByContent(tree(), "a.ts", "beta")?.qa).toEqual({
+      status: "answered",
+      question: "fresh?",
+      text: "ok",
+    });
+  });
+
+  test("abortAsks aborts a post-delta current state and emits nothing", async () => {
+    const { ask, calls } = makeAskQueue();
+    const line = add("alpha", 1);
+    const other = add("beta", 2);
+    const { asker, tree, place, updates } = makeAsker(
+      ask,
+      fixtureFiles("a.ts", [line, other]),
+    );
+    const initial: AskingQa = { status: "asking", question: "why?", text: "" };
+    place(line, initial);
+    asker.ask("a.ts", line, initial, "why?");
+    await drainUntil(() => calls.length === 1);
 
     calls[0]!.deltas("partial");
 
-    expect(to.qa).toEqual({
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
       status: "asking",
       question: "why?",
       text: "partial",
     });
 
-    calls[0]!.resolve("done");
-    await drainUntil(() => to.qa?.status === "answered");
+    const file = tree().find((candidate) => candidate.path === "a.ts");
+    const states = askingStates(annotatedLines(file!));
 
-    expect(to.qa).toEqual({
-      status: "answered",
-      question: "why?",
-      text: "done",
-    });
-  });
+    // The tree state moved past the initial, so only entry.current matches.
+    expect(states[0]).not.toBe(initial);
+    expect(states).toEqual([
+      { status: "asking", question: "why?", text: "partial" },
+    ]);
 
-  test("abortFor kills only that line's ask and leaves other pending asks running", async () => {
-    const { ask, calls } = makeAskQueue();
-    const { asker } = makeAsker(ask);
-    const dropped = add("alpha", 1);
-    const kept = add("beta", 2);
-
-    asker.ask("a.ts", dropped, "q1");
-    await drainUntil(() => calls.length === 1);
-    asker.ask("a.ts", kept, "q2");
-
-    asker.abortFor(dropped);
+    asker.abortAsks(states);
 
     expect(calls[0]!.signal.aborted).toBe(true);
-    // Q2 still queued behind q1
-    expect(calls).toHaveLength(1);
 
-    // The aborted model call settles
-    calls[0]!.reject(new Error("aborted"));
+    calls[0]!.resolve("late");
+    const fresh: AskingQa = { status: "asking", question: "fresh?", text: "" };
+    place(other, fresh);
+    asker.ask("a.ts", other, fresh, "fresh?");
     await drainUntil(() => calls.length === 2);
+    calls[1]!.resolve("ok");
+    await drainUntil(
+      () => lineByContent(tree(), "a.ts", "beta")?.qa?.status === "answered",
+    );
 
-    expect(calls[1]!.signal.aborted).toBe(false);
-    expect(dropped.qa).toEqual({ status: "asking", question: "q1", text: "" });
-    expect(kept.qa).toEqual({ status: "asking", question: "q2", text: "" });
-  });
-
-  test("retarget after settle is a no-op", async () => {
-    const { ask, calls } = makeAskQueue();
-    const { asker } = makeAsker(ask);
-    const from = add("alpha", 1);
-    const to = add("alpha", 2);
-
-    asker.ask("a.ts", from, "why?");
-    await drainUntil(() => calls.length === 1);
-    calls[0]!.resolve("done");
-    await drainUntil(() => from.qa?.status === "answered");
-
-    asker.retarget(from, to);
-
-    expect(from.qa).toEqual({
-      status: "answered",
+    expect(updates()).toHaveLength(2);
+    expect(lineByContent(tree(), "a.ts", "alpha")?.qa).toEqual({
+      status: "asking",
       question: "why?",
-      text: "done",
+      text: "partial",
     });
-    expect(to.qa).toBeUndefined();
+    expect(lineByContent(tree(), "a.ts", "beta")?.qa).toEqual({
+      status: "answered",
+      question: "fresh?",
+      text: "ok",
+    });
   });
 });

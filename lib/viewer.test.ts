@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
-import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
+import type {
+  ExtensionTheme,
+  ExtensionUiHost,
+} from "@oh-my-pi/pi-coding-agent";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import type { AskModel } from "./asker";
-import type { DiffFile, DiffLine } from "./diff";
+import { type DiffFile, type DiffLine, diffLineNumber } from "./diff";
 import type { ViewerEnv } from "./editor";
 import { buildAnnotationsPrompt } from "./prompt";
 import { countComments } from "./review-model";
@@ -72,6 +75,101 @@ async function drainUntil(check: () => boolean): Promise<void> {
   expect(check()).toBe(true);
 }
 
+function flatLines(files: readonly DiffFile[]): readonly DiffLine[] {
+  return files.flatMap((file) =>
+    file.kind === "text" ? file.hunks.flatMap((hunk) => hunk.lines) : [],
+  );
+}
+
+function lineAt(files: readonly DiffFile[], index: number): DiffLine {
+  const line = flatLines(files)[index];
+  if (line === undefined) {
+    throw new Error(`no line at index ${index}`);
+  }
+  return line;
+}
+
+function lineBy(files: readonly DiffFile[], content: string): DiffLine {
+  const line = flatLines(files).find(
+    (candidate) => candidate.content === content,
+  );
+  if (line === undefined) {
+    throw new Error(`no line with content ${JSON.stringify(content)}`);
+  }
+  return line;
+}
+
+/**
+ * Drives a viewer through closures only: the viewer mutates nothing it was
+ * given, so every harness consumer must re-read the tree through `files()`.
+ * The viewer hands its tree over only on finish, so the first `files()` read
+ * presses `d` and captures what `done` delivered.
+ */
+function buildHarness(options: {
+  readonly files: NonEmpty<DiffFile>;
+  readonly ui: ExtensionUiHost;
+  readonly theme?: ExtensionTheme;
+  readonly ask?: AskModel;
+  readonly env?: ViewerEnv;
+}) {
+  const {
+    files: initialFiles,
+    ui,
+    theme = identityTheme(),
+    ask = rejectAsk(),
+    env = stubEnv(),
+  } = options;
+
+  let tree: readonly DiffFile[] = initialFiles;
+  let doneCalls = 0;
+
+  const viewer = new WalkthroughViewer(
+    initialFiles,
+    ui,
+    theme,
+    (result) => {
+      tree = result;
+      doneCalls++;
+    },
+    ask,
+    env,
+  );
+
+  function files(): readonly DiffFile[] {
+    // The viewer hands over its tree only on finish; reading the tree
+    // finishes the session (`d`) and captures what `done` delivered.
+    viewer.handleInput("d");
+    return tree;
+  }
+
+  return {
+    press: (key: string): void => {
+      viewer.handleInput(key);
+    },
+    render: (width: number): readonly string[] => viewer.render(width),
+    annotate: (text: string): void => {
+      viewer.handleInput("a");
+      for (const ch of text) {
+        viewer.handleInput(ch);
+      }
+      viewer.handleInput("\r");
+    },
+    askLine: (question: string): void => {
+      viewer.handleInput("e");
+      for (const ch of question) {
+        viewer.handleInput(ch);
+      }
+      viewer.handleInput("\r");
+    },
+    helpIsOpen: (): boolean =>
+      viewer.render(80).some((row) => row.includes("toggle this help")),
+    files,
+    lineAt: (index: number): DiffLine => lineAt(files(), index),
+    lineBy: (content: string): DiffLine => lineBy(files(), content),
+    doneCalls: () => doneCalls,
+  };
+}
+
 /** Two text files of two `add` lines each. Cursor rows: alpha, beta, gamma, delta. */
 function makeViewer(ask: AskModel = rejectAsk(), env: ViewerEnv = stubEnv()) {
   const lines = [
@@ -86,95 +184,67 @@ function makeViewer(ask: AskModel = rejectAsk(), env: ViewerEnv = stubEnv()) {
   ];
 
   const { ui, renderCount } = fakeUi(40);
-  let doneCalls = 0;
 
-  const viewer = new WalkthroughViewer(
-    files,
-    ui,
-    identityTheme(),
-    () => {
-      doneCalls++;
-    },
-    ask,
-    env,
-  );
-
-  return {
-    viewer,
-    files,
-    lines,
-    renderCount,
-    doneCalls: () => doneCalls,
-  };
-}
-
-function annotate(viewer: WalkthroughViewer, text: string): void {
-  viewer.handleInput("a");
-  for (const ch of text) {
-    viewer.handleInput(ch);
-  }
-  viewer.handleInput("\r");
+  return { ...buildHarness({ files, ui, ask, env }), renderCount };
 }
 
 describe("cursor movement and annotate", () => {
   test("j moves down; comment lands on the moved-to line", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("j");
-    annotate(v.viewer, "c1");
+    v.press("j");
+    v.annotate("c1");
 
-    expect(v.lines[1]!.comment).toBe("c1");
-    expect(v.lines[0]!.comment).toBeUndefined();
+    expect(v.lineAt(1).comment).toBe("c1");
+    expect(v.lineAt(0).comment).toBeUndefined();
   });
 
   test("down arrow moves down", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("\x1B[B");
-    annotate(v.viewer, "c1");
+    v.press("\x1B[B");
+    v.annotate("c1");
 
-    expect(v.lines[1]!.comment).toBe("c1");
+    expect(v.lineAt(1).comment).toBe("c1");
   });
 
   test("k moves back up; up arrow stays at the top", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("j");
-    v.viewer.handleInput("k");
-    annotate(v.viewer, "top");
+    v.press("j");
+    v.press("k");
+    v.annotate("top");
 
-    expect(v.lines[0]!.comment).toBe("top");
+    expect(v.lineAt(0).comment).toBe("top");
 
     const w = makeViewer();
 
-    w.viewer.handleInput("\x1B[A");
-    annotate(w.viewer, "top");
+    w.press("\x1B[A");
+    w.annotate("top");
 
-    expect(w.lines[0]!.comment).toBe("top");
+    expect(w.lineAt(0).comment).toBe("top");
   });
 
   test("j clamps at the last line of the current file", () => {
     const v = makeViewer();
 
     for (let i = 0; i < 10; i++) {
-      v.viewer.handleInput("j");
+      v.press("j");
     }
-    annotate(v.viewer, "last");
+    v.annotate("last");
 
-    expect(v.lines[1]!.comment).toBe("last");
-    expect(v.lines[3]!.comment).toBeUndefined();
+    expect(v.lineAt(1).comment).toBe("last");
+    expect(v.lineAt(3).comment).toBeUndefined();
   });
 
   test("annotate prompt shows the target line number", () => {
     const v = makeViewer();
 
     // beta → L2
-    v.viewer.handleInput("j");
-    v.viewer.handleInput("a");
+    v.press("j");
+    v.press("a");
 
-    const boxTop = v.viewer
-      .render(80)
-      .find((row) => row.includes("annotate L2"));
+    const boxTop = v.render(80).find((row) => row.includes("annotate L2"));
 
     expect(boxTop).toBeDefined();
     expect(boxTop!.includes("╭─ annotate L2")).toBe(true);
@@ -185,66 +255,63 @@ describe("file switch", () => {
   test("n shows the next file's first line, p back", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("n");
-    annotate(v.viewer, "c2");
+    v.press("n");
+    v.annotate("c2");
+    v.press("p");
+    v.annotate("c1");
 
-    expect(v.lines[2]!.comment).toBe("c2");
-
-    v.viewer.handleInput("p");
-    annotate(v.viewer, "c1");
-
-    expect(v.lines[0]!.comment).toBe("c1");
-    expect(v.lines[2]!.comment).toBe("c2");
+    expect(v.lineAt(0).comment).toBe("c1");
+    expect(v.lineAt(2).comment).toBe("c2");
   });
 
   test("n/p swap the rendered file", () => {
     const v = makeViewer();
 
-    const before = v.viewer.render(80);
+    const before = v.render(80);
 
     expect(before[1]).toContain("[1/2] a.ts");
     expect(before.some((line) => line.includes("b.ts"))).toBe(false);
 
-    v.viewer.handleInput("n");
-    const after = v.viewer.render(80);
+    v.press("n");
+    const after = v.render(80);
 
     expect(after[1]).toContain("[2/2] b.ts");
     expect(after.some((line) => line.includes("a.ts"))).toBe(false);
 
-    v.viewer.handleInput("p");
+    v.press("p");
 
-    expect(v.viewer.render(80)[1]).toContain("[1/2] a.ts");
+    expect(v.render(80)[1]).toContain("[1/2] a.ts");
   });
 
   test("wraps at both ends", () => {
     const v = makeViewer();
 
     // a.ts → wraps to b.ts
-    v.viewer.handleInput("p");
+    v.press("p");
 
-    expect(v.viewer.render(80)[1]).toContain("[2/2] b.ts");
+    expect(v.render(80)[1]).toContain("[2/2] b.ts");
 
     // Back to a.ts
-    v.viewer.handleInput("n");
+    v.press("n");
     // a.ts → b.ts
-    v.viewer.handleInput("n");
+    v.press("n");
     // Wraps to a.ts
-    v.viewer.handleInput("n");
+    v.press("n");
 
-    expect(v.viewer.render(80)[1]).toContain("[1/2] a.ts");
+    expect(v.render(80)[1]).toContain("[1/2] a.ts");
   });
 
   test("first visit to a file starts at its first line", () => {
     const v = makeViewer();
 
     // a.ts: beta (index 1)
-    v.viewer.handleInput("j");
+    v.press("j");
     // b.ts: never visited, starts at gamma (index 0)
-    v.viewer.handleInput("n");
-    annotate(v.viewer, "g");
+    v.press("n");
+    v.annotate("g");
 
-    expect(v.lines[2]!.comment).toBe("g");
-    expect(v.lines[3]!.comment).toBeUndefined();
+    expect(v.lineAt(2).comment).toBe("g");
+    expect(v.lineAt(3).comment).toBeUndefined();
   });
 
   test("n/p on a single file do nothing and request no render", () => {
@@ -253,28 +320,21 @@ describe("file switch", () => {
       textFile("only.ts", [{ header: "@@", lines }]),
     ];
     const { ui, renderCount } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     viewer.render(80);
     // Move within the single file
-    viewer.handleInput("j");
+    viewer.press("j");
     const before = renderCount();
-    viewer.handleInput("n");
-    viewer.handleInput("p");
+    viewer.press("n");
+    viewer.press("p");
 
     expect(renderCount()).toBe(before);
 
-    annotate(viewer, "c");
+    viewer.annotate("c");
 
     // Cursor unaffected by the no-op switches
-    expect(lines[1]!.comment).toBe("c");
+    expect(viewer.lineAt(1).comment).toBe("c");
     expect(viewer.render(80)[1]).toContain("[1/1] only.ts");
   });
 });
@@ -284,18 +344,18 @@ describe("cursor position restore across file switches", () => {
     const v = makeViewer();
 
     // a.ts: beta
-    v.viewer.handleInput("j");
+    v.press("j");
     // b.ts: gamma (first visit)
-    v.viewer.handleInput("n");
-    annotate(v.viewer, "b");
+    v.press("n");
+    v.annotate("b");
     // Back to a.ts
-    v.viewer.handleInput("p");
-    annotate(v.viewer, "a");
+    v.press("p");
+    v.annotate("a");
 
     // beta, not alpha
-    expect(v.lines[1]!.comment).toBe("a");
+    expect(v.lineAt(1).comment).toBe("a");
     // Gamma, untouched
-    expect(v.lines[2]!.comment).toBe("b");
+    expect(v.lineAt(2).comment).toBe("b");
   });
 
   test("position survives several intervening switches and wraps back around", () => {
@@ -317,31 +377,24 @@ describe("cursor position restore across file switches", () => {
       textFile("c.ts", [{ header: "@@ -1,2 +1,2 @@", lines: lines.slice(4) }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     // a.ts: beta
-    viewer.handleInput("j");
+    viewer.press("j");
     // b.ts: gamma (first visit)
-    viewer.handleInput("n");
-    annotate(viewer, "b");
+    viewer.press("n");
+    viewer.annotate("b");
     // c.ts: epsilon (first visit)
-    viewer.handleInput("n");
-    annotate(viewer, "c");
+    viewer.press("n");
+    viewer.annotate("c");
     // Wraps back to a.ts
-    viewer.handleInput("n");
-    annotate(viewer, "a");
+    viewer.press("n");
+    viewer.annotate("a");
 
     // beta restored
-    expect(lines[1]!.comment).toBe("a");
-    expect(lines[2]!.comment).toBe("b");
-    expect(lines[4]!.comment).toBe("c");
+    expect(viewer.lineAt(1).comment).toBe("a");
+    expect(viewer.lineAt(2).comment).toBe("b");
+    expect(viewer.lineAt(4).comment).toBe("c");
   });
 
   test("returning to a scrolled file restores the exact visible window", () => {
@@ -351,32 +404,25 @@ describe("cursor position restore across file switches", () => {
       textFile("small.ts", [{ header: "@@", lines: [add("small", 1)] }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     // BodyRows = 37
     viewer.render(80);
     // Cursor to row 40
     for (let i = 0; i < 40; i++) {
-      viewer.handleInput("j");
+      viewer.press("j");
     }
     // Scroll moves the offset to 4
     viewer.render(80);
     // Cursor 39; offset stays 4
-    viewer.handleInput("k");
+    viewer.press("k");
     const before = viewer.render(80);
 
     // small.ts: first visit, cursor 0
-    viewer.handleInput("n");
+    viewer.press("n");
     viewer.render(80);
     // Back to big.ts
-    viewer.handleInput("p");
+    viewer.press("p");
     const after = viewer.render(80);
 
     expect(after[1]).toContain("[1/2] big.ts");
@@ -393,22 +439,15 @@ describe("cursor position restore across file switches", () => {
       binaryFile("logo.png"),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     viewer.render(80);
     // a.ts: beta
-    viewer.handleInput("j");
+    viewer.press("j");
     // Logo.png: no cursor rows, cursor stays 0
-    viewer.handleInput("n");
+    viewer.press("n");
     // No-op on binary
-    viewer.handleInput("j");
+    viewer.press("j");
 
     const binary = viewer.render(80);
 
@@ -416,11 +455,11 @@ describe("cursor position restore across file switches", () => {
     expect(binary[2]).toContain("binary file — not displayed");
 
     // Back to a.ts
-    viewer.handleInput("p");
-    annotate(viewer, "a");
+    viewer.press("p");
+    viewer.annotate("a");
 
     // beta restored
-    expect(lines[1]!.comment).toBe("a");
+    expect(viewer.lineAt(1).comment).toBe("a");
   });
 });
 
@@ -431,27 +470,20 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui, renderCount } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     // ViewportRows = 38 → bodyRows = 37
     viewer.render(80);
     const before = renderCount();
     // Ctrl+f: +37 rows
-    viewer.handleInput("\u0006");
+    viewer.press("\u0006");
 
     expect(renderCount()).toBe(before + 1);
 
-    annotate(viewer, "pd");
+    viewer.annotate("pd");
 
-    expect(lines[37]!.comment).toBe("pd");
-    expect(lines[37]!.newLine).toBe(38);
+    expect(viewer.lineAt(37).comment).toBe("pd");
+    expect(diffLineNumber(viewer.lineAt(37))).toBe(38);
   });
 
   test("ctrl+b goes back one viewport", () => {
@@ -460,23 +492,16 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     viewer.render(80);
-    viewer.handleInput("\u0006");
+    viewer.press("\u0006");
     // Ctrl+b: -37 rows
-    viewer.handleInput("\u0002");
+    viewer.press("\u0002");
 
-    annotate(viewer, "pu");
+    viewer.annotate("pu");
 
-    expect(lines[0]!.comment).toBe("pu");
+    expect(viewer.lineAt(0).comment).toBe("pu");
   });
 
   test("ctrl+d advances half a viewport (half of 37 = 18), with a render request, and not done", () => {
@@ -485,31 +510,21 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui, renderCount } = fakeUi(40);
-    let doneCalls = 0;
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {
-        doneCalls++;
-      },
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     // ViewportRows = 38 → bodyRows = 37, half = 18
     viewer.render(80);
     const before = renderCount();
     // Ctrl+d
-    viewer.handleInput("\u0004");
+    viewer.press("\u0004");
 
     expect(renderCount()).toBe(before + 1);
-    expect(doneCalls).toBe(0);
+    expect(viewer.doneCalls()).toBe(0);
 
-    annotate(viewer, "cd");
+    viewer.annotate("cd");
 
-    expect(lines[18]!.comment).toBe("cd");
-    expect(lines[18]!.newLine).toBe(19);
+    expect(viewer.lineAt(18).comment).toBe("cd");
+    expect(diffLineNumber(viewer.lineAt(18))).toBe(19);
   });
 
   test("three ctrl+d scroll the content: line38 in, line0 out", () => {
@@ -518,19 +533,12 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     viewer.render(80);
-    viewer.handleInput("\u0004");
-    viewer.handleInput("\u0004");
-    viewer.handleInput("\u0004");
+    viewer.press("\u0004");
+    viewer.press("\u0004");
+    viewer.press("\u0004");
 
     const out = viewer.render(80);
 
@@ -544,24 +552,17 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     viewer.render(80);
-    viewer.handleInput("\u0004");
-    viewer.handleInput("\u0004");
-    viewer.handleInput("\u0004");
-    viewer.handleInput("\u0004");
+    viewer.press("\u0004");
+    viewer.press("\u0004");
+    viewer.press("\u0004");
+    viewer.press("\u0004");
 
-    annotate(viewer, "cd");
+    viewer.annotate("cd");
 
-    expect(lines[49]!.comment).toBe("cd");
+    expect(viewer.lineAt(49).comment).toBe("cd");
   });
 
   test("ctrl+u scrolls back up; two presses undo two and line0 is back on screen", () => {
@@ -570,27 +571,20 @@ describe("page keys", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     viewer.render(80);
-    viewer.handleInput("\u0004");
-    viewer.handleInput("\u0004");
+    viewer.press("\u0004");
+    viewer.press("\u0004");
     // Ctrl+u
-    viewer.handleInput("\u0015");
-    viewer.handleInput("\u0015");
+    viewer.press("\u0015");
+    viewer.press("\u0015");
 
-    annotate(viewer, "cu");
+    viewer.annotate("cu");
 
     const out = viewer.render(80);
 
-    expect(lines[0]!.comment).toBe("cu");
+    expect(viewer.lineAt(0).comment).toBe("cu");
     expect(out.some((line) => line.includes("line0"))).toBe(true);
   });
 });
@@ -600,50 +594,50 @@ describe("annotate prompt lifecycle", () => {
     const v = makeViewer();
     const before = v.renderCount();
 
-    v.viewer.handleInput("a");
-    v.viewer.handleInput("c");
-    v.viewer.handleInput("1");
-    v.viewer.handleInput("\x1B");
+    v.press("a");
+    v.press("c");
+    v.press("1");
+    v.press("\x1B");
 
-    expect(v.lines[0]!.comment).toBeUndefined();
+    expect(v.lineAt(0).comment).toBeUndefined();
     expect(v.renderCount()).toBeGreaterThan(before);
 
     // Prompt closed: j moves the cursor again instead of typing into the input.
-    v.viewer.handleInput("j");
-    annotate(v.viewer, "c2");
+    v.press("j");
+    v.annotate("c2");
 
-    expect(v.lines[1]!.comment).toBe("c2");
+    expect(v.lineAt(1).comment).toBe("c2");
   });
 
   test("annotating a commented line prefills; untouched submit keeps the comment", () => {
     const v = makeViewer();
-    annotate(v.viewer, "keep me");
+    v.annotate("keep me");
 
     // Input prefilled with "keep me"
-    v.viewer.handleInput("a");
+    v.press("a");
     // Submit untouched
-    v.viewer.handleInput("\r");
+    v.press("\r");
 
-    expect(v.lines[0]!.comment).toBe("keep me");
+    expect(v.lineAt(0).comment).toBe("keep me");
   });
 
   test("submitting an emptied value deletes an existing comment", () => {
     const v = makeViewer();
-    annotate(v.viewer, "keep me");
+    v.annotate("keep me");
 
-    v.viewer.handleInput("a");
+    v.press("a");
     // Backspace
     for (let i = 0; i < 10; i++) {
-      v.viewer.handleInput("\x7f");
+      v.press("\x7f");
     }
-    v.viewer.handleInput("\r");
+    v.press("\r");
 
-    expect(v.lines[0]!.comment).toBeUndefined();
+    expect(v.lineAt(0).comment).toBeUndefined();
   });
 });
 
 describe("annotate popup", () => {
-  function bigViewer(rows: number): WalkthroughViewer {
+  function bigViewer(rows: number) {
     const lines = Array.from({ length: rows }, (_, i) =>
       add(`line${i}`, i + 1),
     );
@@ -651,21 +645,14 @@ describe("annotate popup", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    return new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    return buildHarness({ files, ui });
   }
 
   test("box renders centered with a one-cell margin", () => {
     const v = makeViewer();
-    v.viewer.handleInput("a");
+    v.press("a");
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[18]).toContain("annotate L1");
     expect(out[18]!.startsWith(" ╭")).toBe(true);
@@ -675,7 +662,7 @@ describe("annotate popup", () => {
 
   test("the popup no longer shrinks the viewport", () => {
     const viewer = bigViewer(50);
-    viewer.handleInput("a");
+    viewer.press("a");
 
     const out = viewer.render(80);
 
@@ -684,9 +671,9 @@ describe("annotate popup", () => {
 
   test("long input stays one row and scrolls horizontally at the width cap", () => {
     const viewer = bigViewer(2);
-    viewer.handleInput("a");
+    viewer.press("a");
     for (const ch of `abcdefghij${"x".repeat(90)}`) {
-      viewer.handleInput(ch);
+      viewer.press(ch);
     }
 
     const boxRows = viewer.render(80).filter((row) => /[╭╰│]/u.test(row));
@@ -705,7 +692,7 @@ interface AskCall {
   signal: AbortSignal;
   deltas: (text: string) => void;
   resolve: (reply: string) => void;
-  reject: (error: Error) => void;
+  reject: (error: { readonly message: string }) => void;
 }
 
 /** Fake ask model: queued calls the test drives by hand. */
@@ -726,36 +713,26 @@ function makeAskQueue(): { ask: AskModel; calls: AskCall[] } {
   return { ask, calls };
 }
 
-function askLine(viewer: WalkthroughViewer, question: string): void {
-  viewer.handleInput("e");
-  for (const ch of question) {
-    viewer.handleInput(ch);
-  }
-  viewer.handleInput("\r");
-}
-
 describe("ask the model", () => {
   test("e opens the popup; submit closes it and queues the ask with the exact prompt", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
 
-    v.viewer.handleInput("e");
+    v.press("e");
 
-    expect(v.viewer.render(80).some((row) => row.includes("ask L1"))).toBe(
-      true,
-    );
+    expect(v.render(80).some((row) => row.includes("ask L1"))).toBe(true);
 
     for (const ch of "what does this do?") {
-      v.viewer.handleInput(ch);
+      v.press(ch);
     }
-    v.viewer.handleInput("\r");
+    v.press("\r");
     await drainUntil(() => calls.length === 1);
 
     expect(calls[0]!.prompt).toBe(
       "Answer this question about the tagged line of code in a few short bullet points.\n\na.ts:\n- Line 1: +alpha\n  Question: what does this do?\n\na.ts (current content, line numbers prepended):\n1 | alpha\n2 | beta\n",
     );
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out.some((row) => row.includes("ask L1"))).toBe(false);
     // Pending row directly below alpha
@@ -766,19 +743,17 @@ describe("ask the model", () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
 
-    v.viewer.handleInput("e");
-    v.viewer.handleInput("\r");
+    v.press("e");
+    v.press("\r");
 
     expect(calls.length).toBe(0);
-    expect(v.viewer.render(80).some((row) => row.includes("ask L1"))).toBe(
-      false,
-    );
+    expect(v.render(80).some((row) => row.includes("ask L1"))).toBe(false);
 
-    v.viewer.handleInput("e");
+    v.press("e");
     for (const ch of "   ") {
-      v.viewer.handleInput(ch);
+      v.press(ch);
     }
-    v.viewer.handleInput("\r");
+    v.press("\r");
 
     expect(calls.length).toBe(0);
   });
@@ -786,46 +761,42 @@ describe("ask the model", () => {
   test("deltas stream live; the reply lands as an answered row under the line", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     calls[0]!.deltas("partial ");
 
-    expect(v.viewer.render(80).some((row) => row.includes("partial"))).toBe(
-      true,
-    );
+    expect(v.render(80).some((row) => row.includes("partial"))).toBe(true);
 
     calls[0]!.deltas("answer");
 
-    expect(
-      v.viewer.render(80).some((row) => row.includes("partial answer")),
-    ).toBe(true);
+    expect(v.render(80).some((row) => row.includes("partial answer"))).toBe(
+      true,
+    );
 
     const before = v.renderCount();
     calls[0]!.resolve("partial answer");
     await drainUntil(() => v.renderCount() > before);
 
-    const out = v.viewer.render(80);
-    const lineAt = out.findIndex((row) => row.includes("alpha"));
+    const out = v.render(80);
+    const alphaAt = out.findIndex((row) => row.includes("alpha"));
     const qaAt = out.findIndex((row) => row.includes("partial answer"));
 
-    expect(qaAt).toBe(lineAt + 1);
+    expect(qaAt).toBe(alphaAt + 1);
     expect(out[qaAt]!.trimStart().startsWith("?")).toBe(true);
   });
 
   test("a long single-line answer wraps across rows", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     const answer = Array.from({ length: 40 }, (_, i) => `tok${i}`).join(" ");
     calls[0]!.resolve(answer);
-    await drainUntil(() =>
-      v.viewer.render(80).some((row) => row.includes("tok0")),
-    );
+    await drainUntil(() => v.render(80).some((row) => row.includes("tok0")));
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
     const qaRows = out.filter(
       (row) => row.startsWith("   ? ") || row.startsWith("   ↪ "),
     );
@@ -844,15 +815,13 @@ describe("ask the model", () => {
   test("multi-line answers render one row per answer line", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     calls[0]!.resolve("- one\r\n- two\r\n- three");
-    await drainUntil(() =>
-      v.viewer.render(80).some((row) => row.includes("- three")),
-    );
+    await drainUntil(() => v.render(80).some((row) => row.includes("- three")));
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
     const firstAt = out.findIndex((row) => row.startsWith("   ? - one"));
 
     expect(firstAt).toBeGreaterThan(-1);
@@ -863,42 +832,38 @@ describe("ask the model", () => {
   test("rejection lands as a failed row with the error message", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     const before = v.renderCount();
     calls[0]!.reject(new Error("boom"));
     await drainUntil(() => v.renderCount() > before);
 
-    expect(v.viewer.render(80).some((row) => row.includes("error: boom"))).toBe(
-      true,
-    );
+    expect(v.render(80).some((row) => row.includes("error: boom"))).toBe(true);
   });
 
   test("re-asking replaces the state; stale events from the first ask are ignored", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "first?");
+    v.askLine("first?");
     await drainUntil(() => calls.length === 1);
 
     // Re-ask the same line; the popup prefills with the first question.
-    v.viewer.handleInput("e");
+    v.press("e");
     for (let i = 0; i < 10; i++) {
-      v.viewer.handleInput("\x7f");
+      v.press("\x7f");
     }
     for (const ch of "second?") {
-      v.viewer.handleInput(ch);
+      v.press(ch);
     }
-    v.viewer.handleInput("\r");
+    v.press("\r");
 
     // The chain serializes: the second call waits for the first to settle.
     expect(calls.length).toBe(1);
 
     calls[0]!.deltas("stale");
 
-    expect(v.viewer.render(80).some((row) => row.includes("stale"))).toBe(
-      false,
-    );
+    expect(v.render(80).some((row) => row.includes("stale"))).toBe(false);
 
     calls[0]!.resolve("stale answer");
     await drainUntil(() => calls.length === 2);
@@ -907,14 +872,14 @@ describe("ask the model", () => {
 
     calls[1]!.deltas("fresh");
 
-    expect(v.viewer.render(80).some((row) => row.includes("fresh"))).toBe(true);
+    expect(v.render(80).some((row) => row.includes("fresh"))).toBe(true);
 
     calls[1]!.resolve("second answer");
     await drainUntil(() =>
-      v.viewer.render(80).some((row) => row.includes("second answer")),
+      v.render(80).some((row) => row.includes("second answer")),
     );
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out.some((row) => row.includes("second answer"))).toBe(true);
     expect(out.some((row) => row.includes("stale"))).toBe(false);
@@ -923,12 +888,12 @@ describe("ask the model", () => {
   test("the second ask starts only after the first settles", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "q1");
+    v.askLine("q1");
     await drainUntil(() => calls.length === 1);
 
     // beta
-    v.viewer.handleInput("j");
-    askLine(v.viewer, "q2");
+    v.press("j");
+    v.askLine("q2");
 
     expect(calls.length).toBe(1);
 
@@ -942,10 +907,10 @@ describe("ask the model", () => {
   test("d while pending finishes the viewer and aborts the in-flight ask", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
-    v.viewer.handleInput("d");
+    v.press("d");
 
     expect(v.doneCalls()).toBe(1);
     expect(calls[0]!.signal.aborted).toBe(true);
@@ -968,21 +933,13 @@ describe("qa answers and the viewport", () => {
         return lines.map((line) => line.content).join("\n");
       },
     };
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      ask,
-      env,
-    );
-    return { viewer, lines };
+    return buildHarness({ files, ui, ask, env });
   }
 
   test("answer rows cannot push rows past the screen", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewportViewer(ask, 10);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     const answer = Array.from({ length: 6 }, (_, i) => `bullet ${i + 1}`).join(
@@ -990,10 +947,10 @@ describe("qa answers and the viewport", () => {
     );
     calls[0]!.resolve(answer);
     await drainUntil(() =>
-      v.viewer.render(80).some((row) => row.includes("bullet 1")),
+      v.render(80).some((row) => row.includes("bullet 1")),
     );
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out.length).toBeLessThanOrEqual(12);
     expect(out.some((row) => row.includes("bullet 1"))).toBe(true);
@@ -1002,7 +959,7 @@ describe("qa answers and the viewport", () => {
   test("cursor below an answer is visible after j", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewportViewer(ask, 10);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     const answer = Array.from({ length: 6 }, (_, i) => `bullet ${i + 1}`).join(
@@ -1010,13 +967,13 @@ describe("qa answers and the viewport", () => {
     );
     calls[0]!.resolve(answer);
     await drainUntil(() =>
-      v.viewer.render(80).some((row) => row.includes("bullet 1")),
+      v.render(80).some((row) => row.includes("bullet 1")),
     );
 
     for (let i = 0; i < 6; i++) {
-      v.viewer.handleInput("j");
+      v.press("j");
     }
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out.length).toBeLessThanOrEqual(12);
     expect(out.slice(0, 12).some((row) => row.includes("added line 6"))).toBe(
@@ -1027,19 +984,17 @@ describe("qa answers and the viewport", () => {
   test("cursor can jump past a screen-filling answer", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewportViewer(ask, 10);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     const answer = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join(
       "\n",
     );
     calls[0]!.resolve(answer);
-    await drainUntil(() =>
-      v.viewer.render(80).some((row) => row.includes("line 1")),
-    );
+    await drainUntil(() => v.render(80).some((row) => row.includes("line 1")));
 
-    v.viewer.handleInput("G");
-    const out = v.viewer.render(80);
+    v.press("G");
+    const out = v.render(80);
 
     expect(out.length).toBeLessThanOrEqual(12);
     expect(out.some((row) => row.includes("added line 10"))).toBe(true);
@@ -1049,9 +1004,9 @@ describe("qa answers and the viewport", () => {
 describe("quit gating", () => {
   test("d finishes immediately even with comments", () => {
     const v = makeViewer();
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    v.viewer.handleInput("d");
+    v.press("d");
 
     expect(v.doneCalls()).toBe(1);
   });
@@ -1059,33 +1014,36 @@ describe("quit gating", () => {
   test("q with no comments finishes immediately", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("q");
+    v.press("q");
 
     expect(v.doneCalls()).toBe(1);
   });
 
   test("q with comments asks; n keeps comments, y discards and finishes", () => {
     const v = makeViewer();
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    v.viewer.handleInput("q");
-    const rendered = v.viewer.render(80);
+    v.press("q");
+    const rendered = v.render(80);
     const boxAt = rendered.findIndex((row) =>
       row.includes("Discard 1 comments? y/n"),
     );
 
     expect(boxAt).toBe(Math.floor((rendered.length - 3) / 2) + 1);
 
-    v.viewer.handleInput("n");
+    v.press("n");
 
-    expect(v.viewer.render(80)[0]).toContain("? for help");
-    expect(countComments(v.files)).toBe(1);
+    expect(v.render(80)[0]).toContain("? for help");
+    expect(countComments(v.files())).toBe(1);
 
-    v.viewer.handleInput("q");
-    v.viewer.handleInput("y");
+    const w = makeViewer();
+    w.annotate("c1");
 
-    expect(v.doneCalls()).toBe(1);
-    expect(countComments(v.files)).toBe(0);
+    w.press("q");
+    w.press("y");
+
+    expect(w.doneCalls()).toBe(1);
+    expect(countComments(w.files())).toBe(0);
   });
 });
 
@@ -1094,14 +1052,14 @@ describe("ignored keys", () => {
     const v = makeViewer();
     const before = v.renderCount();
 
-    v.viewer.handleInput("x");
+    v.press("x");
 
     expect(v.renderCount()).toBe(before);
 
     // Cursor never moved off the first line
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    expect(v.lines[0]!.comment).toBe("c1");
+    expect(v.lineAt(0).comment).toBe("c1");
   });
 });
 
@@ -1109,87 +1067,87 @@ describe("gg and G jumps", () => {
   test("G jumps to the last line of the current file", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("G");
-    annotate(v.viewer, "last");
+    v.press("G");
+    v.annotate("last");
 
-    expect(v.lines[1]!.comment).toBe("last");
-    expect(v.lines[3]!.comment).toBeUndefined();
+    expect(v.lineAt(1).comment).toBe("last");
+    expect(v.lineAt(3).comment).toBeUndefined();
   });
 
   test("gg jumps to the first line", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("j");
-    v.viewer.handleInput("g");
-    v.viewer.handleInput("g");
-    annotate(v.viewer, "top");
+    v.press("j");
+    v.press("g");
+    v.press("g");
+    v.annotate("top");
 
-    expect(v.lines[0]!.comment).toBe("top");
+    expect(v.lineAt(0).comment).toBe("top");
   });
 
   test("lone g shows the pending indicator and requests a render", () => {
     const v = makeViewer();
     const before = v.renderCount();
 
-    v.viewer.handleInput("g");
+    v.press("g");
 
     expect(v.renderCount()).toBe(before + 1);
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[0]!.endsWith("g")).toBe(true);
     expect(out[0]!.length).toBe(80);
 
     // Dropped, resets pending; cursor never moved
-    v.viewer.handleInput("x");
+    v.press("x");
     // Cursor never moved off the first line
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    expect(v.lines[0]!.comment).toBe("c1");
+    expect(v.lineAt(0).comment).toBe("c1");
   });
 
   test("a key after g that is not g is dropped", () => {
     const v = makeViewer();
 
     // beta
-    v.viewer.handleInput("j");
-    v.viewer.handleInput("g");
+    v.press("j");
+    v.press("g");
     // Dropped: pending reset, no annotate prompt
-    v.viewer.handleInput("a");
+    v.press("a");
 
-    expect(v.viewer.render(80).at(-2)).not.toContain("annotate L");
+    expect(v.render(80).at(-2)).not.toContain("annotate L");
 
     // A works again after the reset
-    annotate(v.viewer, "c");
+    v.annotate("c");
 
-    expect(v.lines[1]!.comment).toBe("c");
+    expect(v.lineAt(1).comment).toBe("c");
   });
 
   test("pending g resets after a completed sequence", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("j");
-    v.viewer.handleInput("g");
+    v.press("j");
+    v.press("g");
     // Alpha
-    v.viewer.handleInput("g");
+    v.press("g");
     // beta
-    v.viewer.handleInput("j");
-    annotate(v.viewer, "c");
+    v.press("j");
+    v.annotate("c");
 
-    expect(v.lines[1]!.comment).toBe("c");
+    expect(v.lineAt(1).comment).toBe("c");
   });
 
   test("escape while pending is dropped; next escape quits", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("g");
+    v.press("g");
     // Dropped: pending reset, no quit
-    v.viewer.handleInput("\x1B");
+    v.press("\x1B");
 
     expect(v.doneCalls()).toBe(0);
 
     // Root escape → quit (no comments)
-    v.viewer.handleInput("\u001b");
+    v.press("\u001b");
 
     expect(v.doneCalls()).toBe(1);
   });
@@ -1200,30 +1158,23 @@ describe("gg and G jumps", () => {
       binaryFile("logo.png"),
     ];
     const { ui, renderCount } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
-    viewer.handleInput("n");
+    viewer.press("n");
     const before = renderCount();
 
-    viewer.handleInput("G");
+    viewer.press("G");
 
     // Root command: nothing new to draw
     expect(renderCount()).toBe(before);
 
-    viewer.handleInput("g");
+    viewer.press("g");
 
     // Pending indicator appears
     expect(renderCount()).toBe(before + 1);
 
     // Resolves to a no-op jump; only the indicator clears
-    viewer.handleInput("g");
+    viewer.press("g");
 
     expect(renderCount()).toBe(before + 2);
   });
@@ -1233,8 +1184,8 @@ describe("pending key indicator", () => {
   test("pending keys render right-aligned on the title row", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("g");
-    const out = v.viewer.render(80);
+    v.press("g");
+    const out = v.render(80);
 
     expect(out[0]!.endsWith("g")).toBe(true);
     expect(out[0]!.length).toBe(80);
@@ -1245,11 +1196,11 @@ describe("pending key indicator", () => {
   test("completing the chord clears the indicator", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("g");
+    v.press("g");
     // Resolves: jump to the first line
-    v.viewer.handleInput("g");
+    v.press("g");
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[0]).toContain("walkthrough · unstaged changes · 0 comments");
     expect(out[0]!.endsWith("? for help")).toBe(true);
@@ -1258,11 +1209,11 @@ describe("pending key indicator", () => {
   test("an unbound key clears the indicator", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("g");
+    v.press("g");
     // Dropped, and the indicator goes with it
-    v.viewer.handleInput("x");
+    v.press("x");
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[0]).toContain("walkthrough · unstaged changes · 0 comments");
     expect(out[0]!.endsWith("? for help")).toBe(true);
@@ -1273,7 +1224,7 @@ describe("render shape", () => {
   test("renders only the current file's rows", () => {
     const v = makeViewer();
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[0]).toContain("walkthrough · unstaged changes · 0 comments");
     expect(out[0]!.endsWith("? for help")).toBe(true);
@@ -1288,8 +1239,8 @@ describe("render shape", () => {
   test("after n only the next file's rows render", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("n");
-    const out = v.viewer.render(80);
+    v.press("n");
+    const out = v.render(80);
 
     expect(out[1]).toContain("[2/2] b.ts (modified)");
     expect(out[2]).toBe("@@ -1,2 +1,2 @@");
@@ -1301,7 +1252,7 @@ describe("render shape", () => {
   test("cursor row padded to full width; other rows shorter", () => {
     const v = makeViewer();
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[3]!.length).toBe(80);
     expect(out[3]).toContain("alpha");
@@ -1310,9 +1261,9 @@ describe("render shape", () => {
 
   test("header shows the live comment count", () => {
     const v = makeViewer();
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    expect(v.viewer.render(80)[0]).toContain("· 1 comments");
+    expect(v.render(80)[0]).toContain("· 1 comments");
   });
 
   test("binary file gets its own placeholder screen", () => {
@@ -1321,21 +1272,14 @@ describe("render shape", () => {
       binaryFile("logo.png"),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     const first = viewer.render(80);
 
     expect(first[1]).toContain("[1/2] a.ts (modified)");
     expect(first.some((line) => line.includes("logo.png"))).toBe(false);
 
-    viewer.handleInput("n");
+    viewer.press("n");
     const second = viewer.render(80);
 
     expect(second[1]).toContain("[2/2] logo.png (modified)");
@@ -1343,7 +1287,7 @@ describe("render shape", () => {
     expect(second.some((line) => line.includes("alpha"))).toBe(false);
 
     // No cursor rows on a binary screen
-    viewer.handleInput("a");
+    viewer.press("a");
 
     expect(viewer.render(80).some((line) => line.includes("annotate L"))).toBe(
       false,
@@ -1356,19 +1300,12 @@ describe("render shape", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
     viewer.render(80);
     // Clamp to last line
     for (let i = 0; i < 3; i++) {
-      viewer.handleInput("\x04");
+      viewer.press("\x04");
     }
     const out = viewer.render(80);
 
@@ -1378,9 +1315,9 @@ describe("render shape", () => {
 
   test("annotation renders in the marker column directly below its line", () => {
     const v = makeViewer();
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[3]).toContain("+alpha");
     expect(out[4]).toBe("   ● c1");
@@ -1389,11 +1326,11 @@ describe("render shape", () => {
 
   test("two annotations each render below their own line, in order", () => {
     const v = makeViewer();
-    annotate(v.viewer, "first");
-    v.viewer.handleInput("j");
-    annotate(v.viewer, "second");
+    v.annotate("first");
+    v.press("j");
+    v.annotate("second");
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(out[3]).toContain("alpha");
     expect(out[4]).toBe("   ● first");
@@ -1405,40 +1342,40 @@ describe("render shape", () => {
 
   test("deleting the comment removes its annotation row", () => {
     const v = makeViewer();
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    v.viewer.handleInput("a");
+    v.press("a");
     for (let i = 0; i < 10; i++) {
-      v.viewer.handleInput("\x7f");
+      v.press("\x7f");
     }
-    v.viewer.handleInput("\r");
+    v.press("\r");
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
-    expect(v.lines[0]!.comment).toBeUndefined();
+    expect(v.lineAt(0).comment).toBeUndefined();
     expect(out.some((line) => line.includes("c1"))).toBe(false);
     expect(out[4]).toContain("beta");
   });
 
   test("discarding all comments removes every annotation row", () => {
     const v = makeViewer();
-    annotate(v.viewer, "c1");
+    v.annotate("c1");
 
-    v.viewer.handleInput("q");
-    v.viewer.handleInput("y");
+    v.press("q");
+    v.press("y");
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
-    expect(countComments(v.files)).toBe(0);
+    expect(countComments(v.files())).toBe(0);
     expect(out.some((line) => line.includes("c1"))).toBe(false);
     expect(out.some((line) => line.includes("●"))).toBe(false);
   });
 
   test("long annotation wraps within the viewport width", () => {
     const v = makeViewer();
-    annotate(v.viewer, "x".repeat(90));
+    v.annotate("x".repeat(90));
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     expect(visibleWidth(out[4]!)).toBeLessThanOrEqual(80);
     expect(out[4]).toContain("●");
@@ -1446,29 +1383,22 @@ describe("render shape", () => {
 
   test("annotation rows are skipped by the cursor", () => {
     const v = makeViewer();
-    annotate(v.viewer, "first");
-    v.viewer.handleInput("j");
-    annotate(v.viewer, "second");
+    v.annotate("first");
+    v.press("j");
+    v.annotate("second");
 
-    expect(v.lines[0]!.comment).toBe("first");
-    expect(v.lines[1]!.comment).toBe("second");
+    expect(v.lineAt(0).comment).toBe("first");
+    expect(v.lineAt(1).comment).toBe("second");
   });
 });
 
 describe("text wrapping", () => {
-  function viewerWith(lines: DiffLine[]): WalkthroughViewer {
+  function viewerWith(lines: readonly DiffLine[]) {
     const files: NonEmpty<DiffFile> = [
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    return new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    return buildHarness({ files, ui });
   }
 
   test("long diff lines hard-wrap with ↪ continuations, keeping every character", () => {
@@ -1504,7 +1434,7 @@ describe("text wrapping", () => {
     expect(visibleWidth(before[5]!)).toBe(80);
     expect(visibleWidth(before[6]!)).toBeLessThan(80);
 
-    viewer.handleInput("j");
+    viewer.press("j");
     const after = viewer.render(80);
 
     expect(visibleWidth(after[6]!)).toBe(80);
@@ -1514,9 +1444,9 @@ describe("text wrapping", () => {
   test("long annotation comments word-wrap between words", () => {
     const v = makeViewer();
     const text = Array.from({ length: 30 }, (_, i) => `word${i}`).join(" ");
-    annotate(v.viewer, text);
+    v.annotate(text);
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
 
     const lead = out.find((row) => row.startsWith("   ● "));
 
@@ -1543,14 +1473,14 @@ describe("text wrapping", () => {
   test("failed qa wraps with the error label on the lead row only", async () => {
     const { ask, calls } = makeAskQueue();
     const v = makeViewer(ask);
-    askLine(v.viewer, "why?");
+    v.askLine("why?");
     await drainUntil(() => calls.length === 1);
 
     const before = v.renderCount();
     calls[0]!.reject(new Error(`boom ${"m".repeat(100)}`));
     await drainUntil(() => v.renderCount() > before);
 
-    const out = v.viewer.render(80);
+    const out = v.render(80);
     const leadAt = out.findIndex((row) => row.startsWith("   ? error: "));
 
     expect(leadAt).toBeGreaterThan(-1);
@@ -1580,7 +1510,7 @@ describe("text wrapping", () => {
     const viewer = viewerWith(lines);
 
     for (let i = 0; i < 40; i++) {
-      viewer.handleInput("j");
+      viewer.press("j");
     }
     const out = viewer.render(80);
 
@@ -1602,7 +1532,7 @@ describe("text wrapping", () => {
     const viewer = viewerWith(lines);
 
     for (let i = 0; i < 60; i++) {
-      viewer.handleInput("j");
+      viewer.press("j");
     }
     const out = viewer.render(80);
 
@@ -1626,9 +1556,9 @@ describe("text wrapping", () => {
 describe("integration with buildAnnotationsPrompt", () => {
   test("comments annotated through the viewer flow into buildAnnotationsPrompt", () => {
     const v = makeViewer();
-    annotate(v.viewer, "fix alpha");
+    v.annotate("fix alpha");
 
-    const prompt = buildAnnotationsPrompt(v.files);
+    const prompt = buildAnnotationsPrompt(v.files());
 
     expect(prompt).toContain("a.ts");
     expect(prompt).toContain("fix alpha");
@@ -1646,21 +1576,17 @@ describe("help overlay", () => {
     "toggle this help",
   ];
 
-  function helpIsOpen(viewer: WalkthroughViewer): boolean {
-    return viewer.render(80).some((row) => row.includes("toggle this help"));
-  }
-
   test("? opens the help overlay and escape closes it", () => {
     const v = makeViewer();
 
-    v.viewer.handleInput("?");
-    const open = v.viewer.render(80).join("\n");
+    v.press("?");
+    const open = v.render(80).join("\n");
     for (const marker of markers) {
       expect(open).toContain(marker);
     }
 
-    v.viewer.handleInput("\x1B");
-    const closed = v.viewer.render(80).join("\n");
+    v.press("\x1B");
+    const closed = v.render(80).join("\n");
     for (const marker of markers) {
       expect(closed).not.toContain(marker);
     }
@@ -1672,16 +1598,9 @@ describe("help overlay", () => {
       textFile("big.ts", [{ header: "@@", lines }]),
     ];
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      stubEnv(),
-    );
+    const viewer = buildHarness({ files, ui });
 
-    viewer.handleInput("?");
+    viewer.press("?");
     const covered = viewer
       .render(80)
       .filter((row) => row.includes("│") && row.includes("+line"));
@@ -1695,9 +1614,9 @@ describe("help overlay", () => {
 
   test("the window renders centered with a consistent width", () => {
     const v = makeViewer();
-    v.viewer.handleInput("?");
+    v.press("?");
 
-    const boxRows = v.viewer.render(80).filter((row) => /[│╭╰]/u.test(row));
+    const boxRows = v.render(80).filter((row) => /[│╭╰]/u.test(row));
 
     expect(boxRows.length).toBeGreaterThan(0);
 
@@ -1710,35 +1629,35 @@ describe("help overlay", () => {
   test("q, ctrl+c, escape, and ? close the help overlay", () => {
     for (const key of ["q", "\u0003", "\u001b", "?"]) {
       const v = makeViewer();
-      v.viewer.handleInput("?");
-      v.viewer.handleInput(key);
+      v.press("?");
+      v.press(key);
 
-      expect(helpIsOpen(v.viewer)).toBe(false);
+      expect(v.helpIsOpen()).toBe(false);
       expect(v.doneCalls()).toBe(0);
     }
   });
 
   test("unhandled keys are ignored while open", () => {
     const v = makeViewer();
-    v.viewer.handleInput("?");
+    v.press("?");
 
-    v.viewer.handleInput("x");
+    v.press("x");
 
-    expect(helpIsOpen(v.viewer)).toBe(true);
+    expect(v.helpIsOpen()).toBe(true);
   });
 
   test("viewer keys work after closing", () => {
     const v = makeViewer();
-    v.viewer.handleInput("?");
-    v.viewer.handleInput("q");
+    v.press("?");
+    v.press("q");
 
-    expect(helpIsOpen(v.viewer)).toBe(false);
-    expect(v.lines[0]!.comment).toBeUndefined();
+    expect(v.helpIsOpen()).toBe(false);
+    expect(v.lineAt(0).comment).toBeUndefined();
 
-    v.viewer.handleInput("j");
-    annotate(v.viewer, "moved");
+    v.press("j");
+    v.annotate("moved");
 
-    expect(v.lines[1]!.comment).toBe("moved");
+    expect(v.lineAt(1).comment).toBe("moved");
   });
 });
 
@@ -1774,8 +1693,8 @@ describe("o — open in editor and resync", () => {
       },
     };
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      [
+    const viewer = buildHarness({
+      files: [
         textFile("a.ts", [
           {
             header: "@@ -1,2 +1,2 @@",
@@ -1784,13 +1703,10 @@ describe("o — open in editor and resync", () => {
         ]),
       ],
       ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
       env,
-    );
+    });
 
-    viewer.handleInput("o");
+    viewer.press("o");
     const title = viewer.render(80)[0]!;
 
     expect(title).toContain(
@@ -1798,12 +1714,12 @@ describe("o — open in editor and resync", () => {
     );
     expect(underlyingNotifyCalls).toBe(0);
 
-    viewer.handleInput("j");
+    viewer.press("j");
 
     expect(viewer.render(80)[0]).not.toContain("$VISUAL");
   });
 
-  test("the full flow lands: annotation follows the moved line, files mutated in place", async () => {
+  test("the full flow lands: annotation follows the moved line into the final tree", async () => {
     const lines = [add("alpha", 1), add("beta", 2)];
     const files: NonEmpty<DiffFile> = [
       textFile("a.ts", [{ header: "@@ -1,2 +1,2 @@", lines }]),
@@ -1841,27 +1757,16 @@ describe("o — open in editor and resync", () => {
     };
 
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      cursorTheme(),
-      () => {},
-      rejectAsk(),
-      env,
+    const viewer = buildHarness({ files, ui, theme: cursorTheme(), env });
+
+    viewer.press("j");
+    viewer.annotate("c1");
+
+    viewer.press("o");
+    // The reconciled file replaces a.ts; its third hunk line is the signal.
+    await drainUntil(() =>
+      viewer.render(80).some((row) => row.includes("@@ -1,2 +1,3 @@")),
     );
-
-    viewer.handleInput("j");
-    annotate(viewer, "c1");
-
-    expect(lines[1]!.comment).toBe("c1");
-
-    viewer.handleInput("o");
-    await drainUntil(() => files[0] === fresh);
-
-    expect(files[0]).toBe(fresh);
-    expect(files).toHaveLength(2);
-    expect(files[1]!.path).toBe("b.ts");
-    expect(fresh.hunks[0]!.lines[1]!.comment).toBe("c1");
 
     const rows = viewer.render(80);
     // The bracketed `[N/M]` file header also contains "[", so exclude it;
@@ -1872,6 +1777,16 @@ describe("o — open in editor and resync", () => {
     // Cursor restored to the moved line
     expect(cursorOn[0]).toContain("beta");
     expect(rows.some((r) => r.includes("●") && r.includes("c1"))).toBe(true);
+
+    const final = viewer.files();
+
+    expect(final).toHaveLength(2);
+    // Untouched files pass through by reference.
+    expect(final[1]).toBe(files[1]);
+    expect(final[0]!.path).toBe("a.ts");
+    // The recaptured file landed: only the fresh tree carries "tail".
+    expect(lineBy(final, "tail").kind).toBe("add");
+    expect(lineBy(final, "beta").comment).toBe("c1");
   });
 
   test("the last file reverting clears its comments and finishes", async () => {
@@ -1901,31 +1816,19 @@ describe("o — open in editor and resync", () => {
     };
 
     const { ui } = fakeUi(40);
-    let doneCalls = 0;
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {
-        doneCalls++;
-      },
-      rejectAsk(),
-      env,
-    );
+    const viewer = buildHarness({ files, ui, env });
 
-    viewer.handleInput("j");
-    annotate(viewer, "c1");
+    viewer.press("j");
+    viewer.annotate("c1");
 
-    expect(lines[1]!.comment).toBe("c1");
+    viewer.press("o");
+    await drainUntil(() => viewer.doneCalls() === 1);
 
-    viewer.handleInput("o");
-    await drainUntil(() => doneCalls === 1);
-
-    // ClearComments saw the annotation
-    expect(lines[1]!.comment).toBeUndefined();
     expect(viewer.render(80)[0]).toContain(
       "No unstaged changes remain — finishing.",
     );
+
+    expect(lineBy(viewer.files(), "two").comment).toBeUndefined();
   });
 
   test("a mid-ring removal splices the files array and renumbers entries", async () => {
@@ -1962,23 +1865,15 @@ describe("o — open in editor and resync", () => {
     };
 
     const { ui } = fakeUi(40);
-    const viewer = new WalkthroughViewer(
-      files,
-      ui,
-      identityTheme(),
-      () => {},
-      rejectAsk(),
-      env,
-    );
+    const viewer = buildHarness({ files, ui, env });
 
     const before = viewer.render(80);
 
     expect(before.some((r) => r.includes("[1/2]"))).toBe(true);
 
-    viewer.handleInput("o");
-    await drainUntil(() => files.length === 1);
-
-    expect(files[0].path).toBe("b.ts");
+    viewer.press("o");
+    // b.ts becomes the only file; its header is the splice signal.
+    await drainUntil(() => viewer.render(80).some((r) => r.includes("[1/1]")));
 
     const after = viewer.render(80);
 
@@ -1987,5 +1882,10 @@ describe("o — open in editor and resync", () => {
     );
     expect(after.some((r) => r.includes("[1/1]"))).toBe(true);
     expect(after.some((r) => r.includes("gamma"))).toBe(true);
+
+    const final = viewer.files();
+
+    expect(final).toHaveLength(1);
+    expect(final[0]).toBe(files[1]);
   });
 });

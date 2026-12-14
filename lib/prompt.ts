@@ -1,6 +1,6 @@
 import { type DiffFile, type DiffLine, diffLineNumber } from "./diff";
 
-type CommentedLine = DiffLine & { comment: string };
+type CommentedLine = DiffLine & { readonly comment: string };
 
 /** `+content`/`-content`/`content` snapshot plus the ` (removed)` suffix for del lines. */
 function linePointParts(line: DiffLine): { snapshot: string; removed: string } {

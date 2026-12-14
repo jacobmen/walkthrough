@@ -1,18 +1,39 @@
 import { describe, expect, test } from "bun:test";
 
-import type { LineQa } from "./diff";
+import {
+  type DiffFile,
+  type DiffLine,
+  diffLineNumber,
+  type LineQa,
+} from "./diff";
 import {
   annotatedLines,
-  applyComment,
+  askingStates,
   buildRows,
-  clearAnswers,
-  clearComments,
   countComments,
   gutterWidths,
   moveCursor,
   restoredCursor,
+  retargetQa,
+  setComment,
+  setLineQa,
+  stripAnswers,
+  stripComments,
 } from "./review-model";
 import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
+
+function lineAt(
+  files: readonly DiffFile[],
+  fileIndex: number,
+  hunkIndex: number,
+  lineIndex: number,
+): DiffLine {
+  const file = files[fileIndex]!;
+  if (file.kind !== "text") {
+    throw new Error(`files[${fileIndex}] is not a text file`);
+  }
+  return file.hunks[hunkIndex]!.lines[lineIndex]!;
+}
 
 describe("buildRows", () => {
   test("text file with two hunks → hunk headers, lines in order", () => {
@@ -80,9 +101,8 @@ describe("buildRows", () => {
   });
 
   test("commented line → annotation row directly below it, skipped by cursor", () => {
-    const l1 = add("alpha", 1);
+    const l1 = add("alpha", 1, { comment: "c1" });
     const l2 = add("beta", 2);
-    applyComment(l1, "c1");
     const file = textFile("f.ts", [{ header: "@@", lines: [l1, l2] }]);
 
     const { rows, cursorRows } = buildRows(file);
@@ -165,11 +185,9 @@ describe("countComments", () => {
   });
 
   test("counts across files and hunks", () => {
-    const l1 = add("x", 1);
-    const l2 = del("y", 2);
+    const l1 = add("x", 1, { comment: "one" });
+    const l2 = del("y", 2, { comment: "two" });
     const l3 = ctx("z", 3, 3);
-    applyComment(l1, "one");
-    applyComment(l2, "two");
 
     const files = [
       textFile("a.ts", [{ header: "@@", lines: [l1] }]),
@@ -184,45 +202,153 @@ describe("countComments", () => {
   });
 });
 
-describe("applyComment", () => {
-  test("stores the trimmed comment", () => {
-    const line = ctx("x", 1, 1);
-    applyComment(line, "  hi  ");
+describe("setComment", () => {
+  test("replaces the matched line with a commented copy", () => {
+    const targets = [add("a", 1), del("b", 2), ctx("c", 3, 3)];
 
-    expect(line.comment).toBe("hi");
-  });
+    for (const target of targets) {
+      const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
 
-  test("blank entry deletes an existing comment", () => {
-    const line = add("x", 1);
-    applyComment(line, "keep");
+      const next = setComment(files, target, "note");
 
-    expect(line.comment).toBe("keep");
-
-    applyComment(line, "   ");
-
-    expect(line.comment).toBeUndefined();
-    expect("comment" in line).toBe(false);
-  });
-
-  test("works for every line kind", () => {
-    const lines = [add("a", 1), del("b", 2), ctx("c", 3, 3)];
-
-    for (const line of lines) {
-      applyComment(line, "note");
-
-      expect(line.comment).toBe("note");
+      expect(lineAt(next, 0, 0, 0).comment).toBe("note");
     }
+  });
+
+  test("untouched lines pass through by reference; the changed line is new", () => {
+    const untouched = ctx("a", 1, 1);
+    const target = add("b", 2);
+    const files = [
+      textFile("one.ts", [{ header: "@@", lines: [untouched] }]),
+      textFile("two.ts", [{ header: "@@", lines: [target] }]),
+    ];
+
+    const next = setComment(files, target, "note");
+    const updated = lineAt(next, 1, 0, 0);
+
+    expect(next[0]).toBe(files[0]);
+    expect(lineAt(next, 0, 0, 0)).toBe(untouched);
+    expect(updated).not.toBe(target);
+    expect(updated.comment).toBe("note");
+  });
+
+  test("an undefined comment omits the key entirely", () => {
+    const target = ctx("a", 1, 1, { comment: "old" });
+    const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
+
+    const next = setComment(files, target, undefined);
+
+    const updated = lineAt(next, 0, 0, 0);
+
+    expect(!("comment" in updated)).toBe(true);
+    expect(updated.content).toBe("a");
+    expect(diffLineNumber(updated)).toBe(1);
+  });
+
+  test("a line that streams a qa keeps the same qa object when commented", () => {
+    const streaming: LineQa = {
+      status: "asking",
+      question: "why?",
+      text: "par",
+    };
+    const target = add("a", 1, { qa: streaming });
+    const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
+
+    const next = setComment(files, target, "note");
+
+    const updated = lineAt(next, 0, 0, 0);
+
+    expect(updated.comment).toBe("note");
+    expect(updated.qa).toBe(streaming);
+  });
+
+  test("no matching line → the input array is returned as-is", () => {
+    const files = [
+      textFile("a.ts", [{ header: "@@", lines: [ctx("a", 1, 1)] }]),
+    ];
+    const notInTree = add("absent", 1);
+
+    expect(setComment(files, notInTree, "note")).toBe(files);
   });
 });
 
-describe("clearComments", () => {
+describe("setLineQa", () => {
+  test("replaces the matched line with a copy carrying the qa", () => {
+    const target = add("a", 1);
+    const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
+
+    const answered: LineQa = { status: "answered", question: "q", text: "t" };
+    const next = setLineQa(files, target, answered);
+
+    const updated = lineAt(next, 0, 0, 0);
+
+    expect(updated.qa).toBe(answered);
+    expect(updated).not.toBe(target);
+  });
+
+  test("an undefined qa omits the key entirely", () => {
+    const target = ctx("a", 1, 1, {
+      qa: { status: "failed", question: "q", error: "e" },
+    });
+    const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
+
+    const next = setLineQa(files, target, undefined);
+
+    const updated = lineAt(next, 0, 0, 0);
+
+    expect(!("qa" in updated)).toBe(true);
+    expect(updated.content).toBe("a");
+    expect(diffLineNumber(updated)).toBe(1);
+  });
+});
+
+describe("retargetQa", () => {
+  test("swaps a matching qa object for the next one on its line", () => {
+    const stale: LineQa = { status: "asking", question: "why?", text: "par" };
+    const target = add("a", 1, { qa: stale });
+    const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
+
+    const next: LineQa = {
+      status: "asking",
+      question: "why?",
+      text: "partial answer",
+    };
+
+    const after = retargetQa(files, stale, next);
+
+    const updated = lineAt(after, 0, 0, 0);
+
+    expect(updated.qa).toBe(next);
+    expect(updated).not.toBe(target);
+  });
+
+  test("an unknown previous state no-ops: the input array is returned as-is", () => {
+    const target = add("a", 1, {
+      qa: { status: "asking", question: "why?", text: "" },
+    });
+    const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
+
+    const stranger: LineQa = {
+      status: "asking",
+      question: "why?",
+      text: "not in the tree",
+    };
+
+    const next: LineQa = {
+      status: "answered",
+      question: "why?",
+      text: "done",
+    };
+
+    expect(retargetQa(files, stranger, next)).toBe(files);
+  });
+});
+
+describe("stripComments", () => {
   test("removes every comment, leaves content and numbers untouched", () => {
-    const l1 = add("a", 1);
+    const l1 = add("a", 1, { comment: "one" });
     const l2 = ctx("b", 2, 2);
-    const l3 = del("c", 3);
-    applyComment(l1, "one");
-    applyComment(l2, "two");
-    applyComment(l3, "three");
+    const l3 = del("c", 3, { comment: "three" });
 
     const files = [
       textFile("a.ts", [
@@ -233,23 +359,48 @@ describe("clearComments", () => {
       textFile("c.ts", [{ header: "@@", lines: [l3] }]),
     ];
 
-    clearComments(files);
+    const stripped = stripComments(files);
+    const first = lineAt(stripped, 0, 0, 0);
+    const third = lineAt(stripped, 2, 0, 0);
 
-    expect(countComments(files)).toBe(0);
-    expect(l1.content).toBe("a");
-    expect(l1.newLine).toBe(1);
-    expect(l2.content).toBe("b");
-    expect(l3.content).toBe("c");
-    expect(l3.oldLine).toBe(3);
+    expect(countComments(stripped)).toBe(0);
+    expect(!("comment" in first)).toBe(true);
+    expect(first.content).toBe("a");
+    expect(diffLineNumber(first)).toBe(1);
+    expect(lineAt(stripped, 0, 1, 0)).toBe(l2);
+    expect(third.content).toBe("c");
+    expect(diffLineNumber(third)).toBe(3);
+  });
+});
+
+describe("stripAnswers", () => {
+  test("deletes qa from every line and keeps comments", () => {
+    const l1 = add("a", 1, {
+      comment: "c1",
+      qa: { status: "failed", question: "q", error: "e" },
+    });
+    const l2 = ctx("b", 1, 1, {
+      qa: { status: "answered", question: "q", text: "t" },
+    });
+
+    const stripped = stripAnswers([
+      textFile("one.ts", [{ header: "@@", lines: [l1] }]),
+      textFile("two.ts", [{ header: "@@", lines: [l2] }]),
+    ]);
+
+    const first = lineAt(stripped, 0, 0, 0);
+    const second = lineAt(stripped, 1, 0, 0);
+
+    expect(!("qa" in first)).toBe(true);
+    expect(first.comment).toBe("c1");
+    expect(!("qa" in second)).toBe(true);
   });
 });
 
 describe("qa rows", () => {
   test("qa row sits after the annotation row when both exist", () => {
-    const line = add("x", 1);
-    line.comment = "note";
     const qa: LineQa = { status: "asking", question: "q", text: "" };
-    line.qa = qa;
+    const line = add("x", 1, { comment: "note", qa });
 
     const { rows } = buildRows(
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
@@ -264,8 +415,9 @@ describe("qa rows", () => {
   });
 
   test("qa row without a comment sits directly below the line", () => {
-    const line = add("x", 1);
-    line.qa = { status: "answered", question: "q", text: "a" };
+    const line = add("x", 1, {
+      qa: { status: "answered", question: "q", text: "a" },
+    });
 
     const { rows } = buildRows(
       textFile("a.ts", [{ header: "@@", lines: [line] }]),
@@ -279,8 +431,9 @@ describe("qa rows", () => {
   });
 
   test("answers never count as comments", () => {
-    const line = add("a", 1);
-    line.qa = { status: "answered", question: "q", text: "t" };
+    const line = add("a", 1, {
+      qa: { status: "answered", question: "q", text: "t" },
+    });
 
     expect(
       countComments([textFile("a.ts", [{ header: "@@", lines: [line] }])]),
@@ -288,31 +441,12 @@ describe("qa rows", () => {
   });
 });
 
-describe("clearAnswers", () => {
-  test("deletes qa from every line and keeps comments", () => {
-    const l1 = add("a", 1);
-    l1.comment = "c1";
-    l1.qa = { status: "failed", question: "q", error: "e" };
-    const l2 = ctx("b", 1, 1);
-    l2.qa = { status: "answered", question: "q", text: "t" };
-
-    clearAnswers([
-      textFile("one.ts", [{ header: "@@", lines: [l1] }]),
-      textFile("two.ts", [{ header: "@@", lines: [l2] }]),
-    ]);
-
-    expect(l1.qa).toBeUndefined();
-    expect(l2.qa).toBeUndefined();
-    expect(l1.comment).toBe("c1");
-  });
-});
-
 describe("annotatedLines", () => {
   test("returns hunk-ordered lines with a comment or an answer; skips bare lines", () => {
-    const l1 = ctx("a", 1, 1);
-    const l2 = add("b", 2);
-    l1.comment = "c1";
-    l2.qa = { status: "answered", question: "q", text: "t" };
+    const l1 = ctx("a", 1, 1, { comment: "c1" });
+    const l2 = add("b", 2, {
+      qa: { status: "answered", question: "q", text: "t" },
+    });
     const l3 = ctx("c", 3, 3);
 
     const file = textFile("f.ts", [{ header: "@@", lines: [l1, l2, l3] }]);
@@ -322,6 +456,30 @@ describe("annotatedLines", () => {
 
   test("a binary file has no annotated lines", () => {
     expect(annotatedLines(binaryFile("f.bin"))).toEqual([]);
+  });
+});
+
+describe("askingStates", () => {
+  test("extracts only asking states in hunk order", () => {
+    const first: LineQa = { status: "asking", question: "q1", text: "" };
+    const answered: LineQa = {
+      status: "answered",
+      question: "q2",
+      text: "t",
+    };
+    const second: LineQa = { status: "asking", question: "q3", text: "p" };
+    const failed: LineQa = { status: "failed", question: "q4", error: "e" };
+
+    const states = askingStates([
+      ctx("a", 1, 1, { qa: first }),
+      add("b", 2, { qa: answered }),
+      add("c", 3, { qa: second }),
+      del("d", 4, { qa: failed }),
+      ctx("e", 5, 5),
+    ]);
+
+    expect(states).toEqual([first, second]);
+    expect(states[0]).toBe(first);
   });
 });
 

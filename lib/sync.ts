@@ -1,6 +1,6 @@
 import { diffLineRunsWithin } from "@oh-my-pi/pi-natives";
 
-import type { DiffFile, DiffLine } from "./diff";
+import type { DiffFile, DiffLine, LineQa } from "./diff";
 
 const MAX_EDIT_LINES = 1000;
 
@@ -34,13 +34,14 @@ export function mapLines(oldText: string, newText: string): (number | null)[] {
 }
 
 export interface LineMove {
-  from: DiffLine;
-  to: DiffLine;
+  readonly from: DiffLine;
+  readonly to: DiffLine;
 }
 
 export interface ReconcileOutcome {
-  moves: LineMove[];
-  dropped: DiffLine[];
+  readonly reconciledFile: DiffFile;
+  readonly moves: readonly LineMove[];
+  readonly dropped: readonly DiffLine[];
 }
 
 /** Moves each annotation to its matching line in the fresh diff. */
@@ -51,21 +52,23 @@ export function reconcileFile(
 ): ReconcileOutcome {
   const moves: LineMove[] = [];
   const dropped: DiffLine[] = [];
+  if (fresh.kind !== "text") {
+    return { reconciledFile: fresh, moves, dropped: [...annotated] };
+  }
   const byNewLine = new Map<number, DiffLine>();
   const byOldLine = new Map<number, DiffLine>();
-  if (fresh.kind === "text") {
-    for (const hunk of fresh.hunks) {
-      for (const line of hunk.lines) {
-        if (line.kind !== "del") {
-          byNewLine.set(line.newLine, line);
-        }
-        if (line.kind !== "add") {
-          byOldLine.set(line.oldLine, line);
-        }
+  for (const hunk of fresh.hunks) {
+    for (const line of hunk.lines) {
+      if (line.kind !== "del") {
+        byNewLine.set(line.newLine, line);
+      }
+      if (line.kind !== "add") {
+        byOldLine.set(line.oldLine, line);
       }
     }
   }
   const claimed = new Set<DiffLine>();
+  const patches = new Map<DiffLine, { comment?: string; qa?: LineQa }>();
 
   function matchingFreshLine(line: DiffLine): DiffLine | undefined {
     if (line.kind === "del") {
@@ -85,13 +88,45 @@ export function reconcileFile(
       continue;
     }
     claimed.add(target);
+    const patch = patches.get(target) ?? {};
     if (line.comment !== undefined) {
-      target.comment = line.comment;
+      patch.comment = line.comment;
     }
     if (line.qa !== undefined) {
-      target.qa = line.qa;
+      patch.qa = line.qa;
     }
+    patches.set(target, patch);
     moves.push({ from: line, to: target });
   }
-  return { moves, dropped };
+
+  if (patches.size === 0) {
+    return { reconciledFile: fresh, moves, dropped };
+  }
+
+  const replacements = new Map<DiffLine, DiffLine>();
+  const hunks = fresh.hunks.map((hunk) => {
+    const lines: DiffLine[] = [];
+    let hunkChanged = false;
+    for (const line of hunk.lines) {
+      const patch = patches.get(line);
+      if (patch === undefined) {
+        lines.push(line);
+        continue;
+      }
+      hunkChanged = true;
+      const next = { ...line, ...patch };
+      replacements.set(line, next);
+      lines.push(next);
+    }
+    return hunkChanged ? { ...hunk, lines } : hunk;
+  });
+  const reconciledFile: DiffFile = { ...fresh, hunks };
+  return {
+    reconciledFile,
+    moves: moves.map((move) => ({
+      from: move.from,
+      to: replacements.get(move.to) ?? move.to,
+    })),
+    dropped,
+  };
 }

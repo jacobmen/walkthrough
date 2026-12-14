@@ -2,40 +2,45 @@ import path from "node:path";
 
 import type { ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
 
-import type { Asker } from "./asker";
-import type { DiffFile, DiffLine } from "./diff";
-import { annotatedLines } from "./review-model";
+import type { AskingQa, DiffFile, DiffLine } from "./diff";
+import { annotatedLines, askingStates } from "./review-model";
 import { mapLines, reconcileFile } from "./sync";
 
 export interface ViewerEnv {
-  cwd: string;
-  notify: (message: string, type?: "info" | "warning" | "error") => void;
-  editorCommand: () => string | undefined;
-  readText: (absolutePath: string) => Promise<string | undefined>;
-  editInEditor: (editor: string, absolutePath: string) => Promise<number>;
-  recapture: () => Promise<DiffFile[]>;
+  readonly cwd: string;
+  readonly notify: (
+    message: string,
+    type?: "info" | "warning" | "error",
+  ) => void;
+  readonly editorCommand: () => string | undefined;
+  readonly readText: (absolutePath: string) => Promise<string | undefined>;
+  readonly editInEditor: (
+    editor: string,
+    absolutePath: string,
+  ) => Promise<number>;
+  readonly recapture: () => Promise<readonly DiffFile[]>;
 }
 
 export interface CurrentFile {
-  file: DiffFile;
+  readonly file: DiffFile;
   /** Position in the shared files array. */
-  index: number;
-  cursor: number;
-  cursorLine: DiffLine | undefined;
+  readonly index: number;
+  readonly cursor: number;
+  readonly cursorLine: DiffLine | undefined;
 }
 
 export interface EditApplication {
-  fileIndex: number;
-  freshFile: DiffFile;
+  readonly fileIndex: number;
+  readonly freshFile: DiffFile;
   /** Old worktree line → new worktree line */
-  oldToNew: readonly (number | null)[];
-  cursorLine: DiffLine | undefined;
-  previousCursor: number;
+  readonly oldToNew: readonly (number | null)[];
+  readonly cursorLine: DiffLine | undefined;
+  readonly previousCursor: number;
 }
 
 export interface EditorHandlers {
-  apply: (application: EditApplication) => void;
-  remove: () => void;
+  readonly apply: (application: EditApplication) => void;
+  readonly remove: () => void;
 }
 
 type EditorState = "idle" | "running" | "closed";
@@ -44,7 +49,7 @@ type EditorState = "idle" | "running" | "closed";
 export class Editor {
   readonly #current: () => CurrentFile;
   readonly #ui: ExtensionUiHost;
-  readonly #asker: Asker;
+  readonly #abortAsks: (initials: readonly AskingQa[]) => void;
   readonly #env: ViewerEnv;
   readonly #handlers: EditorHandlers;
   #state: EditorState = "idle";
@@ -52,13 +57,13 @@ export class Editor {
   constructor(
     current: () => CurrentFile,
     ui: ExtensionUiHost,
-    asker: Asker,
+    abortAsks: (initials: readonly AskingQa[]) => void,
     env: ViewerEnv,
     handlers: EditorHandlers,
   ) {
     this.#current = current;
     this.#ui = ui;
-    this.#asker = asker;
+    this.#abortAsks = abortAsks;
     this.#env = env;
     this.#handlers = handlers;
   }
@@ -147,16 +152,7 @@ export class Editor {
       oldToNew,
       freshFile,
     );
-    for (const move of outcome.moves) {
-      if (move.from.qa?.status === "asking") {
-        this.#asker.retarget(move.from, move.to);
-      }
-    }
-    for (const dropped of outcome.dropped) {
-      if (dropped.qa?.status === "asking") {
-        this.#asker.abortFor(dropped);
-      }
-    }
+    this.#abortAsks(askingStates(outcome.dropped));
     if (outcome.dropped.length > 0) {
       this.#env.notify(
         outcome.dropped.length === 1
@@ -168,7 +164,7 @@ export class Editor {
 
     this.#handlers.apply({
       fileIndex: snapshot.index,
-      freshFile,
+      freshFile: outcome.reconciledFile,
       oldToNew,
       cursorLine: snapshot.cursorLine,
       previousCursor: snapshot.cursor,
@@ -176,11 +172,7 @@ export class Editor {
   }
 
   #removeWithAnnotations(file: DiffFile): void {
-    for (const line of annotatedLines(file)) {
-      if (line.qa?.status === "asking") {
-        this.#asker.abortFor(line);
-      }
-    }
+    this.#abortAsks(askingStates(annotatedLines(file)));
     this.#handlers.remove();
   }
 }

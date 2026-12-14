@@ -23,7 +23,10 @@ export class TextInputPopup {
     theme: ExtensionTheme,
     label: string,
     initialValue: string,
-    handlers: { onSubmit: (value: string) => void; onCancel: () => void },
+    handlers: {
+      readonly onSubmit: (value: string) => void;
+      readonly onCancel: () => void;
+    },
   ) {
     this.#theme = theme;
     this.#label = label;

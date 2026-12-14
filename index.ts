@@ -21,7 +21,7 @@ export default function walkthrough(pi: ExtensionAPI): void {
 
       const exec = pi.exec.bind(pi);
 
-      async function captureFiles(): Promise<DiffFile[] | undefined> {
+      async function captureFiles(): Promise<readonly DiffFile[] | undefined> {
         try {
           return await captureDiff(exec, ctx.cwd);
         } catch (error) {
@@ -81,13 +81,13 @@ export default function walkthrough(pi: ExtensionAPI): void {
         },
       };
 
-      await ctx.ui.custom(
+      const finalFiles = await ctx.ui.custom<readonly DiffFile[]>(
         (tui, theme, _keybindings, done) =>
           new WalkthroughViewer(files, tui, theme, done, ask, env),
         { overlay: true },
       );
 
-      const prompt = buildAnnotationsPrompt(files);
+      const prompt = buildAnnotationsPrompt(finalFiles);
       if (prompt) {
         ctx.ui.setEditorText(prompt);
       } else {

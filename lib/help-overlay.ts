@@ -5,8 +5,8 @@ import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { command, KeyTrie } from "./keymap";
 
 export interface HelpEntry {
-  label: string;
-  description: string;
+  readonly label: string;
+  readonly description: string;
 }
 
 /** Small bordered window listing every keybinding, one per line. */

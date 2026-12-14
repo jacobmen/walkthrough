@@ -3,31 +3,45 @@ import type {
   ExtensionUiHost,
 } from "@oh-my-pi/pi-coding-agent";
 
-import type { DiffFile, DiffHunk, DiffLine } from "./diff";
+import type { DiffFile, DiffHunk, DiffLine, LineQa } from "./diff";
 
 type ContextLine = Extract<DiffLine, { kind: "context" }>;
 type AddLine = Extract<DiffLine, { kind: "add" }>;
 type DelLine = Extract<DiffLine, { kind: "del" }>;
 
+export interface LineExtras {
+  readonly comment?: string;
+  readonly qa?: LineQa;
+}
+
 export function ctx(
   content: string,
   oldLine: number,
   newLine: number,
+  extra?: LineExtras,
 ): ContextLine {
-  return { kind: "context", content, oldLine, newLine };
+  return { kind: "context", content, oldLine, newLine, ...extra };
 }
 
-export function add(content: string, newLine: number): AddLine {
-  return { kind: "add", content, newLine };
+export function add(
+  content: string,
+  newLine: number,
+  extra?: LineExtras,
+): AddLine {
+  return { kind: "add", content, newLine, ...extra };
 }
 
-export function del(content: string, oldLine: number): DelLine {
-  return { kind: "del", content, oldLine };
+export function del(
+  content: string,
+  oldLine: number,
+  extra?: LineExtras,
+): DelLine {
+  return { kind: "del", content, oldLine, ...extra };
 }
 
 export function textFile(
   path: string,
-  hunks: DiffHunk[],
+  hunks: readonly DiffHunk[],
 ): Extract<DiffFile, { kind: "text" }> {
   return { kind: "text", path, status: "modified", hunks };
 }

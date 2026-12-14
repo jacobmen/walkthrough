@@ -19,23 +19,33 @@ import {
 } from "@oh-my-pi/pi-tui/text/width";
 
 import { Asker, type AskModel } from "./asker";
-import { type DiffFile, diffLineNumber } from "./diff";
+import { type AskingQa, type DiffFile, diffLineNumber } from "./diff";
 import { type EditApplication, Editor, type ViewerEnv } from "./editor";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
-import { command, type Keymap, KeyTrie, prefix } from "./keymap";
+import {
+  command,
+  type KeyCommand,
+  type Keymap,
+  keymapOf,
+  type KeyPrefix,
+  KeyTrie,
+  prefix,
+} from "./keymap";
 import { fillBackground } from "./paint";
 import { QuitOverlay } from "./quit-overlay";
 import {
-  applyComment,
   buildRows,
-  clearAnswers,
-  clearComments,
   countComments,
   type CursorRow,
   gutterWidths,
   moveCursor,
   restoredCursor,
+  retargetQa,
   type Row,
+  setComment,
+  setLineQa,
+  stripAnswers,
+  stripComments,
 } from "./review-model";
 import { TextInputPopup } from "./text-input-popup";
 
@@ -49,19 +59,19 @@ const STATUS_TONE = {
   error: "error",
 } as const;
 
-export type NonEmpty<T> = [T, ...T[]];
+export type NonEmpty<T> = readonly [T, ...(readonly T[])];
 
 export function nonEmpty<T>(items: readonly T[]): items is NonEmpty<T> {
   return items.length > 0;
 }
 
 interface Entry {
-  file: DiffFile;
-  index: number;
-  rows: Row[];
-  cursorRows: CursorRow[];
-  cursor: number;
-  scrollOffset: number;
+  readonly file: DiffFile;
+  readonly index: number;
+  readonly rows: readonly Row[];
+  readonly cursorRows: readonly CursorRow[];
+  readonly cursor: number;
+  readonly scrollOffset: number;
 }
 
 function rotate(entries: NonEmpty<Entry>, direction: 1 | -1): NonEmpty<Entry> {
@@ -74,13 +84,23 @@ function rotate(entries: NonEmpty<Entry>, direction: 1 | -1): NonEmpty<Entry> {
 }
 
 type BindingSpec =
-  | { key: KeyId; label: string; description: string; run: () => void }
-  | { key: KeyId; label: string; description: string; children: Keymap };
+  | {
+      readonly key: KeyId;
+      readonly label: string;
+      readonly description: string;
+      readonly run: () => void;
+    }
+  | {
+      readonly key: KeyId;
+      readonly label: string;
+      readonly description: string;
+      readonly children: Keymap;
+    };
 
 /** One logical row plus the screen-line chunks it renders as. */
 interface ViewRow {
-  row: Row;
-  lines: NonEmpty<string>;
+  readonly row: Row;
+  readonly lines: NonEmpty<string>;
 }
 
 type ChunkPosition = "lead" | "continuation";
@@ -91,7 +111,11 @@ function wrapChunk(
   mode: "word" | "chars",
 ): NonEmpty<string> {
   const wrapped = mode === "word" ? wrap(text, width) : wrapChars(text, width);
-  return wrapped.length > 0 ? (wrapped as NonEmpty<string>) : [""];
+  if (wrapped.length === 0) {
+    return [""];
+  }
+  const [first, ...rest] = wrapped;
+  return [first!, ...rest];
 }
 
 function expandView(rows: readonly Row[], width: number): ViewRow[] {
@@ -136,7 +160,7 @@ function expandView(rows: readonly Row[], width: number): ViewRow[] {
 
       viewRows.push({
         row,
-        lines: chunks.length > 0 ? (chunks as NonEmpty<string>) : [""],
+        lines: chunks.length > 0 ? [chunks[0]!, ...chunks.slice(1)] : [""],
       });
     } else if (row.kind === "hunkHeader") {
       viewRows.push({ row, lines: wrapChunk(row.header, bareWidth, "chars") });
@@ -208,15 +232,15 @@ function overlayRow(
 export class WalkthroughViewer implements ExtensionRows {
   readonly #ui: ExtensionUiHost;
   readonly #theme: ExtensionTheme;
-  readonly #done: (result: null) => void;
-  readonly #files: DiffFile[];
+  readonly #done: (result: readonly DiffFile[]) => void;
+  #files: readonly DiffFile[];
   #entries: NonEmpty<Entry>;
   #popup: TextInputPopup | null = null;
   #lastViewportRows = 20;
   readonly #asker: Asker;
   readonly #env: ViewerEnv;
   readonly #editor: Editor;
-  readonly #bindings: BindingSpec[];
+  readonly #bindings: readonly BindingSpec[];
   readonly #keys: KeyTrie;
   readonly #quitOverlay: QuitOverlay;
   #help: HelpOverlay | null = null;
@@ -227,7 +251,7 @@ export class WalkthroughViewer implements ExtensionRows {
     files: NonEmpty<DiffFile>,
     ui: ExtensionUiHost,
     theme: ExtensionTheme,
-    done: (result: null) => void,
+    done: (result: readonly DiffFile[]) => void,
     ask: AskModel,
     env: ViewerEnv,
   ) {
@@ -244,12 +268,8 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#asker = new Asker(
       ask,
       {
-        onStateChange: () => {
-          this.#rebuildRows();
-          this.#ui.requestRender();
-        },
-        onDelta: () => {
-          this.#rebuildRows();
+        onQaUpdate: (previous, next) => {
+          this.#setFiles(retargetQa(this.#files, previous, next));
           this.#ui.requestRender();
         },
       },
@@ -268,7 +288,9 @@ export class WalkthroughViewer implements ExtensionRows {
         cursorLine: this.#current.cursorRows[this.#current.cursor]?.row.line,
       }),
       ui,
-      this.#asker,
+      (initials) => {
+        this.#asker.abortAsks(initials);
+      },
       this.#env,
       {
         apply: (application) => {
@@ -281,8 +303,7 @@ export class WalkthroughViewer implements ExtensionRows {
     );
     this.#quitOverlay = new QuitOverlay(theme, {
       onConfirm: () => {
-        clearComments(this.#files);
-        this.#rebuildRows();
+        this.#setFiles(stripComments(this.#files));
         this.#finish();
       },
       onCancel: () => {
@@ -466,12 +487,13 @@ export class WalkthroughViewer implements ExtensionRows {
         },
       },
     ];
-    const keymap: Keymap = {};
-    for (const spec of this.#bindings) {
-      keymap[spec.key] =
-        "children" in spec ? prefix(spec.children) : command(spec.run);
-    }
-    this.#keys = new KeyTrie(keymap, () => {
+    const pairs = this.#bindings.map(
+      (spec): readonly [KeyId, KeyCommand | KeyPrefix] =>
+        "children" in spec
+          ? [spec.key, prefix(spec.children)]
+          : [spec.key, command(spec.run)],
+    );
+    this.#keys = new KeyTrie(keymapOf(pairs), () => {
       this.#ui.requestRender();
     });
   }
@@ -520,7 +542,7 @@ export class WalkthroughViewer implements ExtensionRows {
     const { rows: terminalRows } = this.#ui.size();
     const commentCount = countComments(this.#files);
 
-    const rows = [
+    let rows: string[] = [
       this.#renderTitle(commentCount, width),
       this.#renderFileHeader(this.#current, width),
     ];
@@ -541,16 +563,19 @@ export class WalkthroughViewer implements ExtensionRows {
       cursorEntry === undefined
         ? 1
         : viewRows[cursorEntry.rowIndex]!.lines.length;
-    entry.scrollOffset = scrollIntoViewRows(
+    const scrollOffset = scrollIntoViewRows(
       entry.scrollOffset,
       firstLine,
       lineCount,
       bodyRows,
     );
+    if (scrollOffset !== entry.scrollOffset) {
+      this.#entries = [{ ...entry, scrollOffset }, ...this.#entries.slice(1)];
+    }
 
     const { maxOld, maxNew } = gutterWidths(fileRows);
 
-    const windowEnd = entry.scrollOffset + bodyRows;
+    const windowEnd = scrollOffset + bodyRows;
     const cursorRow = cursorEntry?.row;
 
     let physical = 0;
@@ -558,7 +583,7 @@ export class WalkthroughViewer implements ExtensionRows {
       const count = viewRow.lines.length;
       const rowEnd = physical + count;
 
-      if (rowEnd <= entry.scrollOffset) {
+      if (rowEnd <= scrollOffset) {
         physical = rowEnd;
       } else if (physical >= windowEnd) {
         break;
@@ -568,7 +593,7 @@ export class WalkthroughViewer implements ExtensionRows {
 
           if (at >= windowEnd) {
             break;
-          } else if (at >= entry.scrollOffset) {
+          } else if (at >= scrollOffset) {
             const rendered = this.#renderLine(
               viewRow.row,
               chunk,
@@ -596,12 +621,18 @@ export class WalkthroughViewer implements ExtensionRows {
 
     if (this.#help) {
       const helpRows = this.#help.render(Math.min(width, this.#help.width));
-      this.#overlayBox(rows, helpRows, width, this.#help.width, viewportRows);
+      rows = this.#overlay(
+        rows,
+        helpRows,
+        width,
+        this.#help.width,
+        viewportRows,
+      );
     }
 
     if (this.#quitOverlay.active) {
       const box = this.#quitOverlay.render(width, commentCount);
-      this.#overlayBox(
+      rows = this.#overlay(
         rows,
         box,
         width,
@@ -612,7 +643,7 @@ export class WalkthroughViewer implements ExtensionRows {
 
     if (this.#popup) {
       const box = this.#popup.render(width);
-      this.#overlayBox(
+      rows = this.#overlay(
         rows,
         box,
         width,
@@ -624,22 +655,24 @@ export class WalkthroughViewer implements ExtensionRows {
     return rows;
   }
 
-  #overlayBox(
-    rows: string[],
+  #overlay(
+    rows: readonly string[],
     box: readonly string[],
     width: number,
     boxWidth: number,
     centerHeight: number,
-  ): void {
+  ): string[] {
     const start = Math.max(0, Math.floor((centerHeight - box.length) / 2));
     const indent = Math.max(0, Math.floor((width - boxWidth) / 2));
+    const out = [...rows];
     for (const [offset, boxRow] of box.entries()) {
       const at = start + offset;
-      if (at >= rows.length) {
+      if (at >= out.length) {
         break;
       }
-      rows[at] = overlayRow(rows[at] ?? "", boxRow, indent, width);
+      out[at] = overlayRow(out[at] ?? "", boxRow, indent, width);
     }
+    return out;
   }
 
   #setStatus(
@@ -734,11 +767,24 @@ export class WalkthroughViewer implements ExtensionRows {
     return `${gutter} ${marker} ${colored}`;
   }
 
+  #setFiles(files: readonly DiffFile[]): void {
+    this.#files = files;
+    const rebuilt = this.#entries.map((entry) => {
+      const file = this.#files[entry.index]!;
+      return { ...entry, file, ...buildRows(file) };
+    });
+    const [head, ...rest] = rebuilt;
+    if (head === undefined) {
+      throw new Error("unreachable: entries are never empty");
+    }
+    this.#entries = [head, ...rest];
+  }
+
   #moveCursor(delta: number): void {
     const entry = this.#current;
     const next = moveCursor(entry.cursor, delta, entry.cursorRows.length);
     if (next !== entry.cursor) {
-      entry.cursor = next;
+      this.#entries = [{ ...entry, cursor: next }, ...this.#entries.slice(1)];
       this.#ui.requestRender();
     }
   }
@@ -756,12 +802,6 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#ui.requestRender();
   }
 
-  #rebuildRows(): void {
-    for (const entry of this.#entries) {
-      Object.assign(entry, buildRows(entry.file));
-    }
-  }
-
   #startAnnotate(): void {
     const entry = this.#current.cursorRows[this.#current.cursor];
     if (entry === undefined) {
@@ -775,9 +815,10 @@ export class WalkthroughViewer implements ExtensionRows {
       line.comment ?? "",
       {
         onSubmit: (value: string) => {
-          applyComment(line, value);
-          this.#rebuildRows();
           this.#popup = null;
+          this.#setFiles(
+            setComment(this.#files, line, value.trim() || undefined),
+          );
           this.#ui.requestRender();
         },
         onCancel: () => {
@@ -807,10 +848,11 @@ export class WalkthroughViewer implements ExtensionRows {
           this.#popup = null;
           const question = value.trim();
           if (question) {
-            this.#asker.ask(this.#current.file.path, line, question);
-          } else {
-            this.#ui.requestRender();
+            const initial: AskingQa = { status: "asking", question, text: "" };
+            this.#setFiles(setLineQa(this.#files, line, initial));
+            this.#asker.ask(this.#current.file.path, line, initial, question);
           }
+          this.#ui.requestRender();
         },
         onCancel: () => {
           this.#popup = null;
@@ -826,25 +868,27 @@ export class WalkthroughViewer implements ExtensionRows {
   #finish(): void {
     this.#editor.close();
     this.#asker.abortPending();
-    this.#done(null);
+    this.#done(this.#files);
   }
 
   #applyEdit(application: EditApplication): void {
-    this.#files[application.fileIndex] = application.freshFile;
     const built = buildRows(application.freshFile);
-
-    this.#entries[0] = {
-      file: application.freshFile,
-      index: application.fileIndex,
-      cursor: restoredCursor(
-        built.cursorRows,
-        application.cursorLine,
-        application.oldToNew,
-        application.previousCursor,
+    const cursor = restoredCursor(
+      built.cursorRows,
+      application.cursorLine,
+      application.oldToNew,
+      application.previousCursor,
+    );
+    this.#setFiles(
+      this.#files.map((file, index) =>
+        index === application.fileIndex ? application.freshFile : file,
       ),
-      scrollOffset: 0,
-      ...built,
-    };
+    );
+    const head = this.#current;
+    this.#entries = [
+      { ...head, cursor, scrollOffset: 0 },
+      ...this.#entries.slice(1),
+    ];
 
     this.#ui.requestRender();
   }
@@ -854,20 +898,23 @@ export class WalkthroughViewer implements ExtensionRows {
     const fileIndex = this.#current.index;
 
     if (this.#files.length === 1) {
-      clearComments([file]);
-      clearAnswers([file]);
+      this.#setFiles(stripAnswers(stripComments(this.#files)));
       this.#env.notify("No unstaged changes remain — finishing.", "info");
       this.#finish();
       return;
     }
 
-    this.#files.splice(fileIndex, 1);
-    this.#entries.splice(0, 1);
-    for (const entry of this.#entries) {
-      if (entry.index > fileIndex) {
-        entry.index--;
-      }
+    const shifted = this.#entries
+      .filter((entry) => entry.index !== fileIndex)
+      .map((entry) =>
+        entry.index > fileIndex ? { ...entry, index: entry.index - 1 } : entry,
+      );
+    const [head, ...rest] = shifted;
+    if (head === undefined) {
+      throw new Error("unreachable: another file remains after removal");
     }
+    this.#entries = [head, ...rest];
+    this.#setFiles(this.#files.filter((_, index) => index !== fileIndex));
 
     this.#env.notify(
       `${file.path} no longer differs — removed from the review.`,

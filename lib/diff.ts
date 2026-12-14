@@ -7,32 +7,46 @@ export type FileStatus = "modified" | "new" | "deleted";
 export type FileKind = "text" | "binary";
 
 export type LineQa =
-  | { status: "asking"; question: string; text: string }
-  | { status: "answered"; question: string; text: string }
-  | { status: "failed"; question: string; error: string };
+  | {
+      readonly status: "asking";
+      readonly question: string;
+      readonly text: string;
+    }
+  | {
+      readonly status: "answered";
+      readonly question: string;
+      readonly text: string;
+    }
+  | {
+      readonly status: "failed";
+      readonly question: string;
+      readonly error: string;
+    };
+
+export type AskingQa = Extract<LineQa, { status: "asking" }>;
 
 export type DiffLine =
   | {
-      kind: "context";
-      content: string;
-      oldLine: number;
-      newLine: number;
-      comment?: string;
-      qa?: LineQa;
+      readonly kind: "context";
+      readonly content: string;
+      readonly oldLine: number;
+      readonly newLine: number;
+      readonly comment?: string;
+      readonly qa?: LineQa;
     }
   | {
-      kind: "add";
-      content: string;
-      newLine: number;
-      comment?: string;
-      qa?: LineQa;
+      readonly kind: "add";
+      readonly content: string;
+      readonly newLine: number;
+      readonly comment?: string;
+      readonly qa?: LineQa;
     }
   | {
-      kind: "del";
-      content: string;
-      oldLine: number;
-      comment?: string;
-      qa?: LineQa;
+      readonly kind: "del";
+      readonly content: string;
+      readonly oldLine: number;
+      readonly comment?: string;
+      readonly qa?: LineQa;
     };
 
 export function diffLineNumber(line: DiffLine): number {
@@ -41,13 +55,22 @@ export function diffLineNumber(line: DiffLine): number {
 
 export interface DiffHunk {
   // Raw "@@ -10,5 +10,6 @@" text
-  header: string;
-  lines: DiffLine[];
+  readonly header: string;
+  readonly lines: readonly DiffLine[];
 }
 
 export type DiffFile =
-  | { kind: "text"; path: string; status: FileStatus; hunks: DiffHunk[] }
-  | { kind: "binary"; path: string; status: FileStatus };
+  | {
+      readonly kind: "text";
+      readonly path: string;
+      readonly status: FileStatus;
+      readonly hunks: readonly DiffHunk[];
+    }
+  | {
+      readonly kind: "binary";
+      readonly path: string;
+      readonly status: FileStatus;
+    };
 
 interface HunkState {
   header: string;
@@ -59,18 +82,18 @@ interface HunkState {
 }
 
 interface PendingFile {
-  oldPath: string;
-  newPath: string;
-  status: FileStatus;
-  kind: FileKind;
-  hunks: DiffHunk[];
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly status: FileStatus;
+  readonly kind: FileKind;
+  readonly hunks: readonly DiffHunk[];
 }
 
 /** Capture the unstaged working-tree diff (tracked changes plus untracked files), parsed. */
 export async function captureDiff(
   exec: ExtensionAPI["exec"],
   cwd: string,
-): Promise<DiffFile[]> {
+): Promise<readonly DiffFile[]> {
   const rootResult = await exec("git", ["rev-parse", "--show-toplevel"], {
     cwd,
   });
@@ -219,15 +242,19 @@ function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
     if (raw.startsWith("@@ ")) {
       const parsed = parseHunkHeader(raw);
       if (parsed) {
+        const lines: DiffLine[] = [];
         hunk = {
           header: raw,
           oldLine: parsed.oldStart,
           newLine: parsed.newStart,
           oldLeft: parsed.oldCount,
           newLeft: parsed.newCount,
-          lines: [],
+          lines,
         };
-        file.hunks.push({ header: raw, lines: hunk.lines });
+        file = {
+          ...file,
+          hunks: [...file.hunks, { header: raw, lines }],
+        };
       } else {
         hunk = null;
       }
@@ -279,32 +306,39 @@ function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
     }
 
     // File metadata.
-    applyFileMetadata(file, raw);
+    file = applyFileMetadata(file, raw);
     // Index / old mode / new mode / similarity / dissimilarity — skip
   }
   finish();
   return files;
 }
 
-function applyFileMetadata(file: PendingFile, raw: string): void {
+function applyFileMetadata(file: PendingFile, raw: string): PendingFile {
   if (raw.startsWith("new file mode")) {
-    file.status = "new";
+    return { ...file, status: "new" };
   } else if (raw.startsWith("deleted file mode")) {
-    file.status = "deleted";
+    return { ...file, status: "deleted" };
   } else if (raw.startsWith("rename from ")) {
-    file.oldPath = unquoteGitPath(raw.slice("rename from ".length));
+    return {
+      ...file,
+      oldPath: unquoteGitPath(raw.slice("rename from ".length)),
+    };
   } else if (raw.startsWith("rename to ")) {
-    file.newPath = unquoteGitPath(raw.slice("rename to ".length));
+    return {
+      ...file,
+      newPath: unquoteGitPath(raw.slice("rename to ".length)),
+    };
   } else if (raw.startsWith("--- ")) {
-    file.oldPath = parseDiffFilePath(raw, "--- ");
+    return { ...file, oldPath: parseDiffFilePath(raw, "--- ") };
   } else if (raw.startsWith("+++ ")) {
-    file.newPath = parseDiffFilePath(raw, "+++ ");
+    return { ...file, newPath: parseDiffFilePath(raw, "+++ ") };
   } else if (
     raw.startsWith("Binary files ") ||
     raw.startsWith("GIT binary patch")
   ) {
-    file.kind = "binary";
+    return { ...file, kind: "binary" };
   }
+  return file;
 }
 
 /**

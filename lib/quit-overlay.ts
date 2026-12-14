@@ -5,8 +5,8 @@ import { padTo, sliceColumns, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { command, KeyTrie } from "./keymap";
 
 export interface QuitCallbacks {
-  onConfirm: () => void;
-  onCancel: () => void;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
 }
 
 export class QuitOverlay {
