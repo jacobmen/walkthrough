@@ -20,7 +20,6 @@ import {
 
 import { Asker, type AskModel } from "./asker";
 import { type AskingQa, type DiffFile, diffLineNumber } from "./diff";
-import { type EditApplication, Editor, type ViewerEnv } from "./editor";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import {
   command,
@@ -33,6 +32,7 @@ import {
 } from "./keymap";
 import { fillBackground } from "./paint";
 import { QuitOverlay } from "./quit-overlay";
+import { Resync, type ViewerEnv } from "./resync";
 import {
   buildRows,
   countComments,
@@ -44,9 +44,9 @@ import {
   type Row,
   setComment,
   setLineQa,
-  stripAnswers,
   stripComments,
 } from "./review-model";
+import type { ReconcileAllOutcome, ReconcileOutcome } from "./sync";
 import { TextInputPopup } from "./text-input-popup";
 
 const ANNOTATION_MARKER = "●";
@@ -239,7 +239,7 @@ export class WalkthroughViewer implements ExtensionRows {
   #lastViewportRows = 20;
   readonly #asker: Asker;
   readonly #env: ViewerEnv;
-  readonly #editor: Editor;
+  readonly #resync: Resync;
   readonly #bindings: readonly BindingSpec[];
   readonly #keys: KeyTrie;
   readonly #quitOverlay: QuitOverlay;
@@ -280,24 +280,22 @@ export class WalkthroughViewer implements ExtensionRows {
         return content;
       },
     );
-    this.#editor = new Editor(
+    this.#resync = new Resync(
       () => ({
         file: this.#current.file,
         index: this.#current.index,
         cursor: this.#current.cursor,
         cursorLine: this.#current.cursorRows[this.#current.cursor]?.row.line,
       }),
+      () => this.#files,
       ui,
       (initials) => {
         this.#asker.abortAsks(initials);
       },
       this.#env,
       {
-        apply: (application) => {
-          this.#applyEdit(application);
-        },
-        remove: () => {
-          this.#removeEditedFile();
+        apply: (outcome) => {
+          this.#applyResync(outcome);
         },
       },
     );
@@ -449,9 +447,19 @@ export class WalkthroughViewer implements ExtensionRows {
         label: "o",
         description: "open the file in your editor",
         run: () => {
-          // Sync key handler cannot await; open() reports its own errors via notify.
+          // Sync key handler cannot await; openInEditor() reports its own errors via notify.
           // eslint-disable-next-line no-floating-promises
-          this.#editor.open();
+          this.#resync.openInEditor();
+        },
+      },
+      {
+        key: "r",
+        label: "r",
+        description: "rescan the repository",
+        run: () => {
+          // Sync key handler cannot await; refresh() reports its own errors via notify.
+          // eslint-disable-next-line no-floating-promises
+          this.#resync.refresh();
         },
       },
       {
@@ -803,6 +811,9 @@ export class WalkthroughViewer implements ExtensionRows {
   }
 
   #startAnnotate(): void {
+    if (this.#resync.busy) {
+      return;
+    }
     const entry = this.#current.cursorRows[this.#current.cursor];
     if (entry === undefined) {
       return;
@@ -833,6 +844,9 @@ export class WalkthroughViewer implements ExtensionRows {
   }
 
   #startAsk(): void {
+    if (this.#resync.busy) {
+      return;
+    }
     const entry = this.#current.cursorRows[this.#current.cursor];
     if (entry === undefined) {
       return;
@@ -866,60 +880,80 @@ export class WalkthroughViewer implements ExtensionRows {
   }
 
   #finish(): void {
-    this.#editor.close();
+    this.#resync.close();
     this.#asker.abortPending();
     this.#done(this.#files);
   }
 
-  #applyEdit(application: EditApplication): void {
-    const built = buildRows(application.freshFile);
-    const cursor = restoredCursor(
-      built.cursorRows,
-      application.cursorLine,
-      application.oldToNew,
-      application.previousCursor,
-    );
-    this.#setFiles(
-      this.#files.map((file, index) =>
-        index === application.fileIndex ? application.freshFile : file,
-      ),
-    );
-    const head = this.#current;
-    this.#entries = [
-      { ...head, cursor, scrollOffset: 0 },
-      ...this.#entries.slice(1),
-    ];
-
-    this.#ui.requestRender();
-  }
-
-  #removeEditedFile(): void {
-    const { file } = this.#current;
-    const fileIndex = this.#current.index;
-
-    if (this.#files.length === 1) {
-      this.#setFiles(stripAnswers(stripComments(this.#files)));
-      this.#env.notify("No unstaged changes remain — finishing.", "info");
+  #applyResync(outcome: ReconcileAllOutcome): void {
+    const previousCurrent = this.#current;
+    this.#files = [...outcome.reconciled.map((r) => r.file), ...outcome.added];
+    if (this.#files.length === 0) {
       this.#finish();
       return;
     }
 
-    const shifted = this.#entries
-      .filter((entry) => entry.index !== fileIndex)
-      .map((entry) =>
-        entry.index > fileIndex ? { ...entry, index: entry.index - 1 } : entry,
-      );
-    const [head, ...rest] = shifted;
-    if (head === undefined) {
-      throw new Error("unreachable: another file remains after removal");
-    }
-    this.#entries = [head, ...rest];
-    this.#setFiles(this.#files.filter((_, index) => index !== fileIndex));
-
-    this.#env.notify(
-      `${file.path} no longer differs — removed from the review.`,
-      "info",
+    const reconciledByPath = new Map<string, ReconcileOutcome>(
+      outcome.reconciled.map((r) => [r.file.path, r]),
     );
+    const indexByPath = new Map(
+      this.#files.map((file, index) => [file.path, index]),
+    );
+    const previousOutcome = reconciledByPath.get(previousCurrent.file.path);
+
+    const keptEntries = this.#entries.flatMap((entry): Entry[] => {
+      const survived = reconciledByPath.get(entry.file.path);
+      if (survived === undefined) {
+        // The file no longer differs — its entry is gone.
+        return [];
+      }
+
+      const built = buildRows(survived.file);
+      if (entry === previousCurrent) {
+        return [
+          {
+            file: survived.file,
+            index: indexByPath.get(survived.file.path)!,
+            cursor: restoredCursor(
+              built.cursorRows,
+              previousCurrent.cursorRows[previousCurrent.cursor]?.row.line,
+              previousOutcome!.lineMap,
+              previousCurrent.cursor,
+            ),
+            scrollOffset: 0,
+            ...built,
+          },
+        ];
+      }
+
+      return [
+        {
+          file: survived.file,
+          index: indexByPath.get(survived.file.path)!,
+          // A repo-wide resync rebuilds every file, so off-the-end cursors clamp.
+          cursor:
+            built.cursorRows.length === 0
+              ? 0
+              : moveCursor(entry.cursor, 0, built.cursorRows.length),
+          scrollOffset: entry.scrollOffset,
+          ...built,
+        },
+      ];
+    });
+
+    const addedEntries = outcome.added.map((file) => ({
+      file,
+      index: indexByPath.get(file.path)!,
+      cursor: 0,
+      scrollOffset: 0,
+      ...buildRows(file),
+    }));
+    const entries = [...keptEntries, ...addedEntries];
+    if (!nonEmpty(entries)) {
+      throw new Error("unreachable: files remain after resync");
+    }
+    this.#entries = entries;
+
     this.#ui.requestRender();
   }
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { parseHunkHeader, unquoteGitPath } from "./diff";
+import { parseHunkHeader, stampWorktreeTexts, unquoteGitPath } from "./diff";
+import { binaryFile, ctx, textFile } from "./test-fixtures";
 
 describe("parseHunkHeader", () => {
   test("parses start-only form with count defaulting to 1", () => {
@@ -45,5 +46,72 @@ describe("unquoteGitPath", () => {
 
   test("drops a trailing backslash", () => {
     expect(unquoteGitPath(String.raw`"ab\"`)).toBe("ab");
+  });
+});
+
+describe("stampWorktreeTexts", () => {
+  test("stamps text files with their read content", async () => {
+    const a = textFile(
+      "a.ts",
+      [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("one", 1, 1)] }],
+      "",
+    );
+    const b = textFile(
+      "b.ts",
+      [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("two", 1, 1)] }],
+      "",
+    );
+    const readPaths: string[] = [];
+
+    const stamped = await stampWorktreeTexts([a, b], (file) => {
+      readPaths.push(file.path);
+      return `${file.path} content`;
+    });
+
+    expect(readPaths).toEqual(["a.ts", "b.ts"]);
+
+    const stampedA = stamped[0]!;
+    const stampedB = stamped[1]!;
+
+    expect(stampedA.kind).toBe("text");
+    expect(stampedB.kind).toBe("text");
+
+    if (stampedA.kind !== "text" || stampedB.kind !== "text") {
+      throw new Error("expected text files");
+    }
+
+    expect(stampedA.worktreeText).toBe("a.ts content");
+    expect(stampedB.worktreeText).toBe("b.ts content");
+  });
+
+  test("a failed read stamps null", async () => {
+    const file = textFile(
+      "gone.ts",
+      [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("one", 1, 1)] }],
+      "stale",
+    );
+
+    const stamped = await stampWorktreeTexts([file], () => {
+      throw new Error("ENOENT");
+    });
+
+    expect(stamped[0]!.kind).toBe("text");
+
+    if (stamped[0]!.kind !== "text") {
+      throw new Error("expected a text file");
+    }
+
+    expect(stamped[0]!.worktreeText).toBe(null);
+    expect(stamped[0]!.hunks).toEqual(file.hunks);
+  });
+
+  test("binary files pass through untouched", async () => {
+    const file = binaryFile("f.bin");
+
+    const stamped = await stampWorktreeTexts([file], () => {
+      throw new Error("read not expected for binary files");
+    });
+
+    expect(stamped[0]).toBe(file);
   });
 });

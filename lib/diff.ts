@@ -65,6 +65,7 @@ export type DiffFile =
       readonly path: string;
       readonly status: FileStatus;
       readonly hunks: readonly DiffHunk[];
+      readonly worktreeText: string | null;
     }
   | {
       readonly kind: "binary";
@@ -118,7 +119,14 @@ export async function captureDiff(
     ],
     { cwd },
   );
-  const files = parseDiff(diffResult.stdout, root, cwd);
+  const parsed = await stampWorktreeTexts(
+    parseDiff(diffResult.stdout, root, cwd),
+    async (file) => {
+      const text = await Bun.file(path.resolve(cwd, file.path)).text();
+      return text;
+    },
+  );
+  const files: DiffFile[] = [...parsed];
 
   const untracked = await exec(
     "git",
@@ -164,6 +172,7 @@ export async function captureDiff(
         kind: "text",
         path: displayPath(gitPath, root, cwd),
         status: "new",
+        worktreeText: content,
         hunks: [
           { header: `@@ -0,0 +1,${diffLines.length} @@`, lines: diffLines },
         ],
@@ -172,6 +181,31 @@ export async function captureDiff(
   }
 
   return files;
+}
+
+/**
+ * Stamps every text file with its worktree text as of this capture; a failed
+ * read (deleted or unreadable file) stamps null and binary files pass through.
+ */
+export async function stampWorktreeTexts(
+  files: readonly DiffFile[],
+  read: (file: Extract<DiffFile, { kind: "text" }>) => string | Promise<string>,
+): Promise<readonly DiffFile[]> {
+  const stamped = await Promise.all(
+    files.map(async (file) => {
+      if (file.kind !== "text") {
+        return file;
+      }
+      let text: string | null = null;
+      try {
+        text = await read(file);
+      } catch {
+        // Deleted or unreadable file — keep the null stamp.
+      }
+      return { ...file, worktreeText: text };
+    }),
+  );
+  return stamped;
 }
 
 /** Full text of a new file, or null when it is binary or unreadable. */
@@ -212,6 +246,7 @@ function parseDiff(text: string, root: string, cwd: string): DiffFile[] {
           kind: "text",
           path: display,
           status: file.status,
+          worktreeText: "",
           hunks: file.hunks,
         });
       }

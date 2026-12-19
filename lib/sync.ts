@@ -1,6 +1,7 @@
 import { diffLineRunsWithin } from "@oh-my-pi/pi-natives";
 
 import type { DiffFile, DiffLine, LineQa } from "./diff";
+import { annotatedLines } from "./review-model";
 
 const MAX_EDIT_LINES = 1000;
 
@@ -33,27 +34,40 @@ export function mapLines(oldText: string, newText: string): (number | null)[] {
   return map;
 }
 
-export interface LineMove {
-  readonly from: DiffLine;
-  readonly to: DiffLine;
+declare const lineMapBrand: unique symbol;
+/**
+ * Old-worktree-line index → fresh-worktree-line number (null = no match).
+ * Minted only by `computeLineMap` — the brand key is module-private, so no
+ * other module can construct or forge one, and it can never be confused
+ * with a plain array.
+ */
+export type LineMap = readonly (number | null)[] & {
+  readonly [lineMapBrand]: true;
+};
+
+function computeLineMap(old: DiffFile, fresh: DiffFile): LineMap {
+  return mapLines(
+    old.kind === "text" ? (old.worktreeText ?? "") : "",
+    fresh.kind === "text" ? (fresh.worktreeText ?? "") : "",
+  ) as unknown as LineMap;
 }
 
 export interface ReconcileOutcome {
-  readonly reconciledFile: DiffFile;
-  readonly moves: readonly LineMove[];
+  readonly file: DiffFile;
+  readonly lineMap: LineMap;
   readonly dropped: readonly DiffLine[];
 }
 
 /** Moves each annotation to its matching line in the fresh diff. */
 export function reconcileFile(
-  annotated: readonly DiffLine[],
-  oldToNew: readonly (number | null)[],
+  old: DiffFile,
   fresh: DiffFile,
 ): ReconcileOutcome {
-  const moves: LineMove[] = [];
+  const annotated = annotatedLines(old);
+  const lineMap = computeLineMap(old, fresh);
   const dropped: DiffLine[] = [];
   if (fresh.kind !== "text") {
-    return { reconciledFile: fresh, moves, dropped: [...annotated] };
+    return { file: fresh, lineMap, dropped: [...annotated] };
   }
   const byNewLine = new Map<number, DiffLine>();
   const byOldLine = new Map<number, DiffLine>();
@@ -75,7 +89,7 @@ export function reconcileFile(
       const candidate = byOldLine.get(line.oldLine);
       return candidate?.content === line.content ? candidate : undefined;
     }
-    const mapped = oldToNew[line.newLine - 1];
+    const mapped = lineMap[line.newLine - 1];
     const candidate =
       typeof mapped === "number" ? byNewLine.get(mapped) : undefined;
     return candidate?.content === line.content ? candidate : undefined;
@@ -96,14 +110,12 @@ export function reconcileFile(
       patch.qa = line.qa;
     }
     patches.set(target, patch);
-    moves.push({ from: line, to: target });
   }
 
   if (patches.size === 0) {
-    return { reconciledFile: fresh, moves, dropped };
+    return { file: fresh, lineMap, dropped };
   }
 
-  const replacements = new Map<DiffLine, DiffLine>();
   const hunks = fresh.hunks.map((hunk) => {
     const lines: DiffLine[] = [];
     let hunkChanged = false;
@@ -114,19 +126,51 @@ export function reconcileFile(
         continue;
       }
       hunkChanged = true;
-      const next = { ...line, ...patch };
-      replacements.set(line, next);
-      lines.push(next);
+      lines.push({ ...line, ...patch });
     }
     return hunkChanged ? { ...hunk, lines } : hunk;
   });
-  const reconciledFile: DiffFile = { ...fresh, hunks };
-  return {
-    reconciledFile,
-    moves: moves.map((move) => ({
-      from: move.from,
-      to: replacements.get(move.to) ?? move.to,
-    })),
-    dropped,
-  };
+  return { file: { ...fresh, hunks }, lineMap, dropped };
+}
+
+export interface RemovedFile {
+  readonly path: string;
+  readonly annotated: readonly DiffLine[];
+}
+
+export interface DroppedLine {
+  readonly path: string;
+  readonly line: DiffLine;
+}
+
+export interface ReconcileAllOutcome {
+  readonly reconciled: readonly ReconcileOutcome[];
+  readonly added: readonly DiffFile[];
+  readonly removed: readonly RemovedFile[];
+  readonly dropped: readonly DroppedLine[];
+}
+
+export function reconcileAll(
+  current: readonly DiffFile[],
+  fresh: readonly DiffFile[],
+): ReconcileAllOutcome {
+  const reconciled: ReconcileOutcome[] = [];
+  const removed: RemovedFile[] = [];
+  const dropped: DroppedLine[] = [];
+  const currentPaths = new Set(current.map((file) => file.path));
+  const freshByPath = new Map(fresh.map((file) => [file.path, file]));
+  for (const file of current) {
+    const freshFile = freshByPath.get(file.path);
+    if (freshFile === undefined) {
+      removed.push({ path: file.path, annotated: annotatedLines(file) });
+      continue;
+    }
+    const outcome = reconcileFile(file, freshFile);
+    reconciled.push(outcome);
+    for (const line of outcome.dropped) {
+      dropped.push({ path: file.path, line });
+    }
+  }
+  const added = fresh.filter((file) => !currentPaths.has(file.path));
+  return { reconciled, added, removed, dropped };
 }

@@ -6,8 +6,8 @@ import {
 
 import type { AskModel } from "./lib/asker";
 import { captureDiff, type DiffFile } from "./lib/diff";
-import type { ViewerEnv } from "./lib/editor";
 import { buildAnnotationsPrompt } from "./lib/prompt";
+import type { ViewerEnv } from "./lib/resync";
 import { nonEmpty, WalkthroughViewer } from "./lib/viewer";
 
 export default function walkthrough(pi: ExtensionAPI): void {

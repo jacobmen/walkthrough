@@ -8,8 +8,8 @@ import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
 import type { AskModel } from "./asker";
 import { type DiffFile, type DiffLine, diffLineNumber } from "./diff";
-import type { ViewerEnv } from "./editor";
 import { buildAnnotationsPrompt } from "./prompt";
+import type { ViewerEnv } from "./resync";
 import { countComments } from "./review-model";
 import {
   add,
@@ -1722,7 +1722,7 @@ describe("o — open in editor and resync", () => {
   test("the full flow lands: annotation follows the moved line into the final tree", async () => {
     const lines = [add("alpha", 1), add("beta", 2)];
     const files: NonEmpty<DiffFile> = [
-      textFile("a.ts", [{ header: "@@ -1,2 +1,2 @@", lines }]),
+      textFile("a.ts", [{ header: "@@ -1,2 +1,2 @@", lines }], "alpha\nbeta\n"),
       textFile("b.ts", [
         {
           header: "@@ -1,2 +1,2 @@",
@@ -1730,12 +1730,16 @@ describe("o — open in editor and resync", () => {
         },
       ]),
     ];
-    const fresh = textFile("a.ts", [
-      {
-        header: "@@ -1,2 +1,3 @@",
-        lines: [ctx("alpha", 1, 1), ctx("beta", 2, 2), add("tail", 3)],
-      },
-    ]);
+    const fresh = textFile(
+      "a.ts",
+      [
+        {
+          header: "@@ -1,2 +1,3 @@",
+          lines: [ctx("alpha", 1, 1), ctx("beta", 2, 2), add("tail", 3)],
+        },
+      ],
+      "alpha\nbeta\ntail\n",
+    );
     let onDisk = "alpha\nbeta\n";
     const env: ViewerEnv = {
       cwd: "/repo",
@@ -1828,7 +1832,7 @@ describe("o — open in editor and resync", () => {
       "No unstaged changes remain — finishing.",
     );
 
-    expect(lineBy(viewer.files(), "two").comment).toBeUndefined();
+    expect(viewer.files()).toEqual([]);
   });
 
   test("a mid-ring removal splices the files array and renumbers entries", async () => {
@@ -1878,7 +1882,7 @@ describe("o — open in editor and resync", () => {
     const after = viewer.render(80);
 
     expect(after[0]).toContain(
-      "a.ts no longer differs — removed from the review.",
+      "1 file no longer differs — removed from the review.",
     );
     expect(after.some((r) => r.includes("[1/1]"))).toBe(true);
     expect(after.some((r) => r.includes("gamma"))).toBe(true);
@@ -1887,5 +1891,260 @@ describe("o — open in editor and resync", () => {
 
     expect(final).toHaveLength(1);
     expect(final[0]).toBe(files[1]);
+  });
+});
+
+describe("r — rescan and reconcile", () => {
+  /** Cursor rows get bracketed, so the highlighted line is identifiable in renders. */
+  function bracketedRows(rows: readonly string[]): readonly string[] {
+    return rows.filter((r) => r.includes("[") && !r.includes("/"));
+  }
+
+  function sweepEnv(
+    recapture: () => Promise<readonly DiffFile[]> | readonly DiffFile[],
+  ): ViewerEnv {
+    return {
+      cwd: "/repo",
+      notify: () => {},
+      editorCommand: () => {
+        throw new Error("not expected in this test");
+      },
+      readText: async (p) => {
+        await Promise.resolve();
+        return STUB_FILE_TEXT[p];
+      },
+      editInEditor: () => {
+        throw new Error("not expected in this test");
+      },
+      recapture: async () => {
+        const fresh = await recapture();
+        return fresh;
+      },
+    };
+  }
+
+  function annotatedAFile(): Extract<DiffFile, { kind: "text" }> {
+    return textFile(
+      "a.ts",
+      [{ header: "@@ -1,2 +1,2 @@", lines: [add("alpha", 1), add("beta", 2)] }],
+      "alpha\nbeta\n",
+    );
+  }
+
+  test("r moves an annotation, appends a file, removes a vanished one, and emits the composed status", async () => {
+    const bFile = textFile(
+      "b.ts",
+      [
+        {
+          header: "@@ -1,2 +1,2 @@",
+          lines: [add("gamma", 1), add("delta", 2)],
+        },
+      ],
+      "gamma\ndelta\n",
+    );
+    const kFile = textFile(
+      "k.ts",
+      [{ header: "@@ -0,0 +1,1 @@", lines: [add("kappa", 1)] }],
+      "kappa\n",
+    );
+    const freshA = textFile(
+      "a.ts",
+      [
+        {
+          header: "@@ -1,2 +1,3 @@",
+          lines: [ctx("alpha", 1, 1), add("extra", 2), add("beta", 3)],
+        },
+      ],
+      "alpha\nextra\nbeta\n",
+    );
+    const freshH = textFile(
+      "h.ts",
+      [{ header: "@@ -0,0 +1,1 @@", lines: [add("horizon", 1)] }],
+      "horizon\n",
+    );
+    const env = sweepEnv(() => [freshA, bFile, freshH]);
+
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({
+      files: [annotatedAFile(), bFile, kFile],
+      ui,
+      env,
+    });
+
+    viewer.press("j");
+    viewer.annotate("c1");
+
+    viewer.press("r");
+    await drainUntil(() =>
+      viewer.render(80)[0]!.includes("1 new file added to the review"),
+    );
+
+    const rows = viewer.render(80);
+
+    expect(rows[0]).toContain("1 file no longer differs");
+    expect(rows[0]).toContain("1 new file added to the review");
+
+    const final = viewer.files();
+
+    expect(final.map((f) => f.path)).toEqual(["a.ts", "b.ts", "h.ts"]);
+
+    const beta = lineBy(final, "beta");
+    if (beta.kind === "del") {
+      throw new Error("expected a non-deleted line");
+    }
+
+    // The annotation followed beta into the shifted fresh capture.
+    expect(beta.comment).toBe("c1");
+    expect(beta.newLine).toBe(3);
+
+    // k.ts is gone from the tree with its annotations.
+    expect(final.some((f) => f.path === "k.ts")).toBe(false);
+  });
+
+  test("a second r while the first is in flight is ignored", async () => {
+    const gate = Promise.withResolvers<readonly DiffFile[]>();
+    let recaptures = 0;
+    const env = sweepEnv(
+      (): readonly DiffFile[] | Promise<readonly DiffFile[]> => {
+        recaptures++;
+        return gate.promise;
+      },
+    );
+
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files: [annotatedAFile()], ui, env });
+
+    viewer.press("r");
+    viewer.press("r");
+
+    gate.resolve([annotatedAFile()]);
+    await drainUntil(() => recaptures === 1);
+
+    expect(recaptures).toBe(1);
+  });
+
+  test("a recapture failure leaves the tree untouched and shows the error", async () => {
+    const files: NonEmpty<DiffFile> = [annotatedAFile()];
+    const env = sweepEnv(() => {
+      throw new Error("git exploded");
+    });
+
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files, ui, env });
+
+    viewer.press("r");
+    await drainUntil(() => viewer.render(80)[0]!.includes("git exploded"));
+
+    expect(viewer.doneCalls()).toBe(0);
+    expect(viewer.files()).toBe(files);
+  });
+
+  test("an empty rescan finishes with the notice and an empty result", async () => {
+    const env = sweepEnv(() => []);
+
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files: [annotatedAFile()], ui, env });
+
+    viewer.press("r");
+    await drainUntil(() => viewer.doneCalls() === 1);
+
+    expect(viewer.render(80)[0]).toContain(
+      "No unstaged changes remain — finishing.",
+    );
+    expect(viewer.files()).toEqual([]);
+  });
+
+  test("a and e do nothing while a sweep is in flight", async () => {
+    const gate = Promise.withResolvers<readonly DiffFile[]>();
+    const env = sweepEnv(
+      (): readonly DiffFile[] | Promise<readonly DiffFile[]> => gate.promise,
+    );
+
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files: [annotatedAFile()], ui, env });
+
+    viewer.press("r");
+    viewer.press("a");
+
+    expect(viewer.render(80).some((r) => r.includes("annotate L"))).toBe(false);
+
+    viewer.press("e");
+
+    expect(viewer.render(80).some((r) => r.includes("ask L"))).toBe(false);
+
+    gate.resolve([annotatedAFile()]);
+    await drainUntil(() => viewer.render(80)[0]!.includes("Rescan complete"));
+
+    viewer.press("a");
+
+    expect(viewer.render(80).some((r) => r.includes("annotate L"))).toBe(true);
+  });
+
+  test("the current file's cursor follows the moved line; other cursors clamp", async () => {
+    const cursorTheme: ExtensionTheme = {
+      fg: (_color: string, text: string) => text,
+      bold: (text: string) => text,
+      bg: (_color: string, text: string) => `[${text}]`,
+      style: (_tokens: string | undefined, text: string) => text,
+    } as unknown as ExtensionTheme;
+    const bFile = textFile(
+      "b.ts",
+      [
+        {
+          header: "@@ -1,2 +1,2 @@",
+          lines: [add("gamma", 1), add("delta", 2)],
+        },
+      ],
+      "gamma\ndelta\n",
+    );
+    // b.ts lost its delta line in the fresh capture.
+    const freshB = textFile(
+      "b.ts",
+      [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("gamma", 1, 1)] }],
+      "gamma\n",
+    );
+    const freshA = textFile(
+      "a.ts",
+      [
+        {
+          header: "@@ -1,2 +1,3 @@",
+          lines: [ctx("alpha", 1, 1), add("extra", 2), add("beta", 3)],
+        },
+      ],
+      "alpha\nextra\nbeta\n",
+    );
+    const env = sweepEnv(() => [freshA, freshB]);
+
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({
+      files: [annotatedAFile(), bFile],
+      ui,
+      theme: cursorTheme,
+      env,
+    });
+
+    // Move b.ts's cursor onto its last row.
+    viewer.press("n");
+    viewer.press("j");
+    viewer.press("p");
+    viewer.press("j");
+
+    viewer.press("r");
+    await drainUntil(() =>
+      viewer.render(80).some((r) => r.includes("Rescan complete")),
+    );
+
+    // a.ts's cursor followed beta onto its new row.
+    const onA = bracketedRows(viewer.render(80));
+
+    expect(onA).toHaveLength(1);
+    expect(onA[0]).toContain("beta");
+
+    // b.ts's cursor clamped from delta onto gamma.
+    viewer.press("n");
+    const onB = bracketedRows(viewer.render(80));
+
+    expect(onB).toHaveLength(1);
+    expect(onB[0]).toContain("gamma");
   });
 });

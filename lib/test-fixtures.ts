@@ -42,8 +42,9 @@ export function del(
 export function textFile(
   path: string,
   hunks: readonly DiffHunk[],
+  worktreeText: string | null = null,
 ): Extract<DiffFile, { kind: "text" }> {
-  return { kind: "text", path, status: "modified", hunks };
+  return { kind: "text", path, status: "modified", worktreeText, hunks };
 }
 
 export function binaryFile(
