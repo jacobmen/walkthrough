@@ -12,6 +12,8 @@ import {
   buildRows,
   countComments,
   gutterWidths,
+  type LineCounts,
+  lineCounts,
   moveCursor,
   restoredCursor,
   retargetQa,
@@ -21,6 +23,86 @@ import {
   stripComments,
 } from "./review-model";
 import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
+
+describe("lineCounts", () => {
+  function hunk(lines: readonly DiffLine[]): {
+    header: string;
+    lines: readonly DiffLine[];
+  } {
+    return { header: "@@", lines };
+  }
+
+  test("pure-add hunk → added only", () => {
+    const file = textFile("f.ts", [hunk([add("a", 1), add("b", 2)])]);
+
+    expect(lineCounts(file)).toEqual({ added: 2, modified: 0, deleted: 0 });
+  });
+
+  test("pure-delete hunk → deleted only", () => {
+    const file = textFile("f.ts", [hunk([del("a", 1), del("b", 2)])]);
+
+    expect(lineCounts(file)).toEqual({ added: 0, modified: 0, deleted: 2 });
+  });
+
+  test("balanced 2 del / 2 add → modified 2", () => {
+    const file = textFile("f.ts", [
+      hunk([del("a", 1), del("b", 2), add("x", 1), add("y", 2)]),
+    ]);
+
+    expect(lineCounts(file)).toEqual({ added: 0, modified: 2, deleted: 0 });
+  });
+
+  test("3 del / 1 add → modified 1, deleted 2", () => {
+    const file = textFile("f.ts", [
+      hunk([del("a", 1), del("b", 2), del("c", 3), add("x", 1)]),
+    ]);
+
+    expect(lineCounts(file)).toEqual({ added: 0, modified: 1, deleted: 2 });
+  });
+
+  test("1 del / 3 add → modified 1, added 2", () => {
+    const file = textFile("f.ts", [
+      hunk([del("a", 1), add("x", 1), add("y", 2), add("z", 3)]),
+    ]);
+
+    expect(lineCounts(file)).toEqual({ added: 2, modified: 1, deleted: 0 });
+  });
+
+  test("dels/adds separated by context still pair within one hunk", () => {
+    const file = textFile("f.ts", [
+      hunk([del("A", 1), ctx("c", 2, 2), del("B", 3), add("X", 3)]),
+    ]);
+
+    expect(lineCounts(file)).toEqual({ added: 0, modified: 1, deleted: 1 });
+  });
+
+  test("multiple hunks accumulate", () => {
+    const file = textFile("f.ts", [
+      hunk([del("a", 1), add("x", 1)]),
+      hunk([add("y", 5), add("z", 6)]),
+      hunk([del("b", 9), del("c", 10), add("w", 9)]),
+    ]);
+
+    expect(lineCounts(file)).toEqual({ added: 2, modified: 2, deleted: 1 });
+  });
+
+  test("binary file → zeros", () => {
+    expect(lineCounts(binaryFile("img.png"))).toEqual({
+      added: 0,
+      modified: 0,
+      deleted: 0,
+    });
+  });
+
+  test("buildRows returns counts matching lineCounts", () => {
+    const file = textFile("f.ts", [
+      hunk([del("a", 1), ctx("c", 2, 2), add("x", 3), add("y", 4)]),
+    ]);
+    const expected: LineCounts = lineCounts(file);
+
+    expect(buildRows(file).counts).toEqual(expected);
+  });
+});
 
 function lineAt(
   files: readonly DiffFile[],

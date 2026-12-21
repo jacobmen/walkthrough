@@ -15,6 +15,7 @@ import {
   add,
   binaryFile,
   ctx,
+  del,
   fakeUi,
   identityTheme,
   textFile,
@@ -1202,7 +1203,9 @@ describe("pending key indicator", () => {
 
     const out = v.render(80);
 
-    expect(out[0]).toContain("walkthrough · unstaged changes · 0 comments");
+    expect(out[0]).toContain(
+      "walkthrough · unstaged changes · +2 · 0 comments",
+    );
     expect(out[0]!.endsWith("? for help")).toBe(true);
   });
 
@@ -1215,7 +1218,9 @@ describe("pending key indicator", () => {
 
     const out = v.render(80);
 
-    expect(out[0]).toContain("walkthrough · unstaged changes · 0 comments");
+    expect(out[0]).toContain(
+      "walkthrough · unstaged changes · +2 · 0 comments",
+    );
     expect(out[0]!.endsWith("? for help")).toBe(true);
   });
 });
@@ -1226,7 +1231,9 @@ describe("render shape", () => {
 
     const out = v.render(80);
 
-    expect(out[0]).toContain("walkthrough · unstaged changes · 0 comments");
+    expect(out[0]).toContain(
+      "walkthrough · unstaged changes · +2 · 0 comments",
+    );
     expect(out[0]!.endsWith("? for help")).toBe(true);
     expect(out[1]).toContain("[1/2] a.ts (modified)");
     expect(out[2]).toBe("@@ -1,2 +1,2 @@");
@@ -2146,5 +2153,103 @@ describe("r — rescan and reconcile", () => {
 
     expect(onB).toHaveLength(1);
     expect(onB[0]).toContain("gamma");
+  });
+});
+
+describe("title line counts", () => {
+  test("title shows the current file's counts and follows n", () => {
+    const files: NonEmpty<DiffFile> = [
+      textFile("a.ts", [
+        {
+          header: "@@",
+          lines: [del("old", 1), ctx("keep", 2, 2), add("new", 2)],
+        },
+      ]),
+      textFile("b.ts", [
+        {
+          header: "@@",
+          lines: [del("gone", 1), add("gamma", 1), add("delta", 2)],
+        },
+      ]),
+    ];
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files, ui });
+
+    expect(viewer.render(80)[0] ?? "").toContain(
+      "walkthrough · unstaged changes · ~1 · 0 comments",
+    );
+
+    viewer.press("n");
+
+    expect(viewer.render(80)[0] ?? "").toContain(
+      "walkthrough · unstaged changes · +1 ~1 · 0 comments",
+    );
+  });
+
+  test("zero counts are omitted individually", () => {
+    const files: NonEmpty<DiffFile> = [
+      textFile("a.ts", [
+        {
+          header: "@@",
+          lines: [del("old", 1), add("alpha", 1), add("beta", 2)],
+        },
+      ]),
+    ];
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files, ui });
+
+    const row = viewer.render(80)[0] ?? "";
+
+    expect(row).toContain("+1 ~1 · 0 comments");
+    expect(row).not.toContain("-0");
+  });
+
+  test("binary file title has no counts segment and no extra separator", () => {
+    const files: NonEmpty<DiffFile> = [binaryFile("img.png")];
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files, ui });
+
+    expect(viewer.render(80)[0] ?? "").toContain(
+      "walkthrough · unstaged changes · 0 comments",
+    );
+    expect(viewer.render(80)[0] ?? "").not.toMatch(/[+~-]0/u);
+  });
+
+  test("resync refreshes the counts", async () => {
+    const initial = textFile("a.ts", [
+      { header: "@@", lines: [add("alpha", 1)] },
+    ]);
+    const fresh = textFile("a.ts", [
+      { header: "@@", lines: [del("old", 1), add("alpha", 1), add("beta", 2)] },
+    ]);
+    const env: ViewerEnv = {
+      cwd: "/repo",
+      notify: () => {},
+      editorCommand: () => {
+        throw new Error("not expected in this test");
+      },
+      readText: async (p) => {
+        await Promise.resolve();
+        return STUB_FILE_TEXT[p];
+      },
+      editInEditor: () => {
+        throw new Error("not expected in this test");
+      },
+      recapture: async () => {
+        await Promise.resolve();
+        return [fresh];
+      },
+    };
+    const { ui } = fakeUi(40);
+    const viewer = buildHarness({ files: [initial], ui, env });
+
+    expect(viewer.render(80)[0] ?? "").toContain("+1 · 0 comments");
+
+    viewer.press("r");
+    await drainUntil(() =>
+      (viewer.render(80)[0] ?? "").includes("+1 ~1 · 0 comments"),
+    );
+
+    expect(viewer.render(80)[0] ?? "").not.toContain("-0");
   });
 });

@@ -38,6 +38,7 @@ import {
   countComments,
   type CursorRow,
   gutterWidths,
+  type LineCounts,
   moveCursor,
   restoredCursor,
   retargetQa,
@@ -70,6 +71,7 @@ interface Entry {
   readonly index: number;
   readonly rows: readonly Row[];
   readonly cursorRows: readonly CursorRow[];
+  readonly counts: LineCounts;
   readonly cursor: number;
   readonly scrollOffset: number;
 }
@@ -551,7 +553,7 @@ export class WalkthroughViewer implements ExtensionRows {
     const commentCount = countComments(this.#files);
 
     let rows: string[] = [
-      this.#renderTitle(commentCount, width),
+      this.#renderTitle(this.#current.counts, commentCount, width),
       this.#renderFileHeader(this.#current, width),
     ];
 
@@ -691,9 +693,27 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#ui.requestRender();
   }
 
-  #renderTitle(commentCount: number, width: number): string {
+  #renderTitle(
+    counts: LineCounts,
+    commentCount: number,
+    width: number,
+  ): string {
     const theme = this.#theme;
-    const title = `${theme.fg("dim", "walkthrough · unstaged changes · ")}${theme.fg("accent", `${commentCount} comments`)}`;
+
+    const parts: string[] = [];
+    if (counts.added > 0) {
+      parts.push(theme.fg("success", `+${counts.added}`));
+    }
+    if (counts.modified > 0) {
+      parts.push(theme.fg("warning", `~${counts.modified}`));
+    }
+    if (counts.deleted > 0) {
+      parts.push(theme.fg("error", `-${counts.deleted}`));
+    }
+
+    const countsSegment =
+      parts.length === 0 ? "" : `${parts.join(" ")}${theme.fg("dim", " · ")}`;
+    const title = `${theme.fg("dim", "walkthrough · unstaged changes · ")}${countsSegment}${theme.fg("accent", `${commentCount} comments`)}`;
 
     const right = this.#titleRight();
 

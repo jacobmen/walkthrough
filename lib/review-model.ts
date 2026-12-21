@@ -13,9 +13,43 @@ export interface CursorRow {
   readonly row: Extract<Row, { kind: "diffLine" }>;
 }
 
+export interface LineCounts {
+  readonly added: number;
+  readonly modified: number;
+  readonly deleted: number;
+}
+
+export function lineCounts(file: DiffFile): LineCounts {
+  if (file.kind === "binary") {
+    return { added: 0, modified: 0, deleted: 0 };
+  }
+
+  const counts = { added: 0, modified: 0, deleted: 0 };
+  for (const hunk of file.hunks) {
+    let adds = 0;
+    let dels = 0;
+
+    for (const line of hunk.lines) {
+      if (line.kind === "add") {
+        adds++;
+      } else if (line.kind === "del") {
+        dels++;
+      }
+    }
+
+    const delta = Math.min(adds, dels);
+    counts.modified += delta;
+    counts.added += adds - delta;
+    counts.deleted += dels - delta;
+  }
+
+  return counts;
+}
+
 export function buildRows(file: DiffFile): {
   rows: readonly Row[];
   cursorRows: readonly CursorRow[];
+  counts: LineCounts;
 } {
   const rows: Row[] = [];
   if (file.kind === "binary") {
@@ -41,7 +75,8 @@ export function buildRows(file: DiffFile): {
       cursorRows.push({ rowIndex, row });
     }
   }
-  return { rows, cursorRows };
+
+  return { rows, cursorRows, counts: lineCounts(file) };
 }
 
 export function moveCursor(
