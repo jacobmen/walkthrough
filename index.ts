@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { DEFAULT_SPINNER_INTERVAL_MS } from "@oh-my-pi/pi-coding-agent/config/spinner-interval";
 import {
   getEditorCommand,
   openEditorOnPath,
@@ -6,6 +7,7 @@ import {
 
 import type { AskModel } from "./lib/asker";
 import { captureDiff, type DiffFile } from "./lib/diff";
+import { startLoadingStatus } from "./lib/loading-status";
 import { buildAnnotationsPrompt } from "./lib/prompt";
 import type { ViewerEnv } from "./lib/resync";
 import { nonEmpty, WalkthroughViewer } from "./lib/viewer";
@@ -33,7 +35,17 @@ export default function walkthrough(pi: ExtensionAPI): void {
         }
       }
 
-      const files = await captureFiles();
+      const loading = startLoadingStatus(
+        (key, text) => {
+          ctx.ui.setStatus(key, text);
+        },
+        ctx.ui.theme.symbols.spinnerFrames,
+        DEFAULT_SPINNER_INTERVAL_MS,
+      );
+
+      const files = await captureFiles().finally(() => {
+        loading.stop();
+      });
       if (files === undefined) {
         return;
       }
