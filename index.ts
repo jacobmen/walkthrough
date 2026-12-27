@@ -6,7 +6,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/utils/external-editor";
 
 import type { AskModel } from "./lib/asker";
-import { captureDiff, type DiffFile } from "./lib/diff";
+import { captureDiff, type DiffCapture, type DiffFile } from "./lib/diff";
 import { startLoadingStatus } from "./lib/loading-status";
 import { buildAnnotationsPrompt } from "./lib/prompt";
 import type { ViewerEnv } from "./lib/resync";
@@ -23,7 +23,7 @@ export default function walkthrough(pi: ExtensionAPI): void {
 
       const exec = pi.exec.bind(pi);
 
-      async function captureFiles(): Promise<readonly DiffFile[] | undefined> {
+      async function captureFiles(): Promise<DiffCapture | undefined> {
         try {
           return await captureDiff(exec, ctx.cwd);
         } catch (error) {
@@ -43,12 +43,13 @@ export default function walkthrough(pi: ExtensionAPI): void {
         DEFAULT_SPINNER_INTERVAL_MS,
       );
 
-      const files = await captureFiles().finally(() => {
+      const capture = await captureFiles().finally(() => {
         loading.stop();
       });
-      if (files === undefined) {
+      if (capture === undefined) {
         return;
       }
+      const { files } = capture;
 
       if (!nonEmpty(files)) {
         ctx.ui.notify("No unstaged changes", "info");
@@ -75,6 +76,7 @@ export default function walkthrough(pi: ExtensionAPI): void {
 
       const env: ViewerEnv = {
         cwd: ctx.cwd,
+        worktreeName: capture.worktreeName,
         notify: (message, type) => {
           ctx.ui.notify(message, type);
         },
@@ -89,7 +91,7 @@ export default function walkthrough(pi: ExtensionAPI): void {
         editInEditor: openEditorOnPath,
         recapture: async () => {
           const fresh = await captureDiff(exec, ctx.cwd);
-          return fresh;
+          return fresh.files;
         },
       };
 

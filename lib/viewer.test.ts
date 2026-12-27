@@ -1225,6 +1225,19 @@ describe("pending key indicator", () => {
   });
 });
 
+describe("worktree title segment", () => {
+  test("renders the worktree name after the prefix", () => {
+    const v = makeViewer(rejectAsk(), { ...stubEnv(), worktreeName: "wt-abc" });
+
+    const out = v.render(80);
+
+    expect(out[0]).toContain(
+      "walkthrough · unstaged changes · worktree: wt-abc · +2 · 0 comments",
+    );
+    expect(out[0]!.endsWith("? for help")).toBe(true);
+  });
+});
+
 describe("render shape", () => {
   test("renders only the current file's rows", () => {
     const v = makeViewer();

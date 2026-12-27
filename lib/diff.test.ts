@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { parseHunkHeader, stampWorktreeTexts, unquoteGitPath } from "./diff";
+import {
+  parseHunkHeader,
+  parseTreeLocation,
+  stampWorktreeTexts,
+  unquoteGitPath,
+} from "./diff";
 import { binaryFile, ctx, textFile } from "./test-fixtures";
 
 describe("parseHunkHeader", () => {
@@ -46,6 +51,36 @@ describe("unquoteGitPath", () => {
 
   test("drops a trailing backslash", () => {
     expect(unquoteGitPath(String.raw`"ab\"`)).toBe("ab");
+  });
+});
+
+describe("parseTreeLocation", () => {
+  test("parses worktree output", () => {
+    expect(
+      parseTreeLocation(
+        "/repo/wt",
+        "/repo/wt\n/repo/main/.git/worktrees/wt\n/repo/main/.git\n",
+      ),
+    ).toEqual({ kind: "worktree", worktreeRoot: "/repo/wt" });
+  });
+
+  test("parses main-checkout top", () => {
+    expect(parseTreeLocation("/repo", "/repo\n.git\n.git\n")).toEqual({
+      kind: "main",
+      root: "/repo",
+    });
+  });
+
+  test("parses main-checkout subdir", () => {
+    expect(
+      parseTreeLocation("/repo/sub", "/repo\n/repo/.git\n/repo/.git\n"),
+    ).toEqual({ kind: "main", root: "/repo" });
+  });
+
+  test("returns null for fewer than three lines", () => {
+    expect(parseTreeLocation("/repo", "/repo\n.git\n")).toBeNull();
+    expect(parseTreeLocation("/repo", "/repo\n")).toBeNull();
+    expect(parseTreeLocation("/repo", "")).toBeNull();
   });
 });
 

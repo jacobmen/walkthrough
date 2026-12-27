@@ -713,7 +713,11 @@ export class WalkthroughViewer implements ExtensionRows {
 
     const countsSegment =
       parts.length === 0 ? "" : `${parts.join(" ")}${theme.fg("dim", " · ")}`;
-    const title = `${theme.fg("dim", "walkthrough · unstaged changes · ")}${countsSegment}${theme.fg("accent", `${commentCount} comments`)}`;
+    const worktreeSegment =
+      this.#env.worktreeName === undefined
+        ? ""
+        : theme.fg("dim", `worktree: ${this.#env.worktreeName} · `);
+    const title = `${theme.fg("dim", "walkthrough · unstaged changes · ")}${worktreeSegment}${countsSegment}${theme.fg("accent", `${commentCount} comments`)}`;
 
     const right = this.#titleRight();
 

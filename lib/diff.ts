@@ -90,27 +90,69 @@ interface PendingFile {
   readonly hunks: readonly DiffHunk[];
 }
 
+export type TreeLocation =
+  | { readonly kind: "main"; readonly root: string }
+  | { readonly kind: "worktree"; readonly worktreeRoot: string };
+
+export function parseTreeLocation(
+  cwd: string,
+  output: string,
+): TreeLocation | null {
+  const lines = output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(0, 3);
+  if (lines.length < 3) {
+    return null;
+  }
+
+  const [toplevel, gitDir, commonDir] = lines.map((line) =>
+    path.resolve(cwd, line),
+  ) as [string, string, string];
+
+  if (gitDir === commonDir) {
+    return { kind: "main", root: toplevel };
+  }
+  return { kind: "worktree", worktreeRoot: toplevel };
+}
+
+export interface DiffCapture {
+  readonly files: readonly DiffFile[];
+  readonly worktreeName?: string;
+}
+
 /** Capture the unstaged working-tree diff (tracked changes plus untracked files), parsed. */
 export async function captureDiff(
   exec: ExtensionAPI["exec"],
   cwd: string,
-): Promise<readonly DiffFile[]> {
-  const rootResult = await exec("git", ["rev-parse", "--show-toplevel"], {
-    cwd,
-  });
-  if (rootResult.code !== 0) {
+): Promise<DiffCapture> {
+  const probe = await exec(
+    "git",
+    ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
+    { cwd },
+  );
+  if (probe.code !== 0) {
     throw new Error(`Not a git repository: ${cwd}`);
   }
-  const root = rootResult.stdout.trim();
-  if (!root) {
+
+  const location = parseTreeLocation(cwd, probe.stdout);
+  if (location === null) {
     throw new Error(`Not a git repository: ${cwd}`);
   }
+
+  const treeRoot =
+    location.kind === "worktree" ? location.worktreeRoot : location.root;
+  const worktreeName =
+    location.kind === "worktree"
+      ? path.basename(location.worktreeRoot)
+      : undefined;
 
   const diffResult = await exec(
     "git",
     [
       "-C",
-      root,
+      treeRoot,
       "-c",
       "core.quotePath=false",
       "diff",
@@ -120,7 +162,7 @@ export async function captureDiff(
     { cwd },
   );
   const parsed = await stampWorktreeTexts(
-    parseDiff(diffResult.stdout, root, cwd),
+    parseDiff(diffResult.stdout, treeRoot, cwd),
     async (file) => {
       const text = await Bun.file(path.resolve(cwd, file.path)).text();
       return text;
@@ -132,7 +174,7 @@ export async function captureDiff(
     "git",
     [
       "-C",
-      root,
+      treeRoot,
       "-c",
       "core.quotePath=false",
       "ls-files",
@@ -150,7 +192,7 @@ export async function captureDiff(
       // Deliberately sequential: the binary-skip short-circuits before
       // reading full file text.
       // eslint-disable-next-line no-await-in-loop
-      const content = await readUntrackedText(path.resolve(root, gitPath));
+      const content = await readUntrackedText(path.resolve(treeRoot, gitPath));
       if (content === null) {
         continue;
       }
@@ -170,7 +212,7 @@ export async function captureDiff(
       }));
       files.push({
         kind: "text",
-        path: displayPath(gitPath, root, cwd),
+        path: displayPath(gitPath, treeRoot, cwd),
         status: "new",
         worktreeText: content,
         hunks: [
@@ -180,7 +222,7 @@ export async function captureDiff(
     }
   }
 
-  return files;
+  return worktreeName === undefined ? { files } : { files, worktreeName };
 }
 
 /**

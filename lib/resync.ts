@@ -8,6 +8,7 @@ import { reconcileAll, type ReconcileAllOutcome } from "./sync";
 
 export interface ViewerEnv {
   readonly cwd: string;
+  readonly worktreeName?: string | undefined;
   readonly notify: (
     message: string,
     type?: "info" | "warning" | "error",
