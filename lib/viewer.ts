@@ -19,7 +19,12 @@ import {
 } from "@oh-my-pi/pi-tui/text/width";
 
 import { Asker, type AskModel } from "./asker";
-import { type AskingQa, type DiffFile, diffLineNumber } from "./diff";
+import {
+  type AskingQa,
+  commentFromInput,
+  type DiffFile,
+  diffLineNumber,
+} from "./diff";
 import { type HelpEntry, HelpOverlay } from "./help-overlay";
 import {
   command,
@@ -44,6 +49,7 @@ import {
   retargetQa,
   type Row,
   setComment,
+  setFileComment,
   setLineQa,
   stripComments,
 } from "./review-model";
@@ -437,6 +443,14 @@ export class WalkthroughViewer implements ExtensionRows {
         },
       },
       {
+        key: "shift+a",
+        label: "A",
+        description: "annotate the whole file",
+        run: () => {
+          this.#startFileAnnotate();
+        },
+      },
+      {
         key: "e",
         label: "e",
         description: "ask about the cursor line",
@@ -748,9 +762,23 @@ export class WalkthroughViewer implements ExtensionRows {
       "dim",
       `[${entry.index + 1}/${this.#entries.length}] `,
     );
+
     const status = theme.fg("muted", ` (${entry.file.status})`);
-    const text = pos + theme.bold(entry.file.path) + status;
-    return visibleWidth(text) > width ? truncate(text, width) : text;
+    const head = pos + theme.bold(entry.file.path) + status;
+    const marker =
+      entry.file.comment === undefined
+        ? ""
+        : theme.fg("accent", ` ${ANNOTATION_MARKER}`);
+    const text = head + marker;
+
+    if (visibleWidth(text) <= width) {
+      return text;
+    }
+
+    const markerWidth = visibleWidth(marker);
+    return markerWidth > 0 && width > markerWidth
+      ? truncate(head, width - markerWidth) + marker
+      : truncate(text, width);
   }
 
   #renderLine(
@@ -834,6 +862,25 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#ui.requestRender();
   }
 
+  #openTextInput(
+    title: string,
+    initial: string,
+    onSubmit: (value: string) => void,
+  ): void {
+    this.#popup = new TextInputPopup(this.#theme, title, initial, {
+      onSubmit: (value: string) => {
+        this.#popup = null;
+        onSubmit(value);
+        this.#ui.requestRender();
+      },
+      onCancel: () => {
+        this.#popup = null;
+        this.#ui.requestRender();
+      },
+    });
+    this.#ui.requestRender();
+  }
+
   #startAnnotate(): void {
     if (this.#resync.busy) {
       return;
@@ -844,27 +891,26 @@ export class WalkthroughViewer implements ExtensionRows {
     }
     const { line } = entry.row;
 
-    const popup = new TextInputPopup(
-      this.#theme,
+    this.#openTextInput(
       `annotate L${diffLineNumber(line)}`,
-      line.comment ?? "",
-      {
-        onSubmit: (value: string) => {
-          this.#popup = null;
-          this.#setFiles(
-            setComment(this.#files, line, value.trim() || undefined),
-          );
-          this.#ui.requestRender();
-        },
-        onCancel: () => {
-          this.#popup = null;
-          this.#ui.requestRender();
-        },
+      line.comment?.text ?? "",
+      (value) => {
+        this.#setFiles(setComment(this.#files, line, commentFromInput(value)));
       },
     );
+  }
 
-    this.#popup = popup;
-    this.#ui.requestRender();
+  #startFileAnnotate(): void {
+    if (this.#resync.busy) {
+      return;
+    }
+    const { file } = this.#current;
+
+    this.#openTextInput("annotate file", file.comment?.text ?? "", (value) => {
+      this.#setFiles(
+        setFileComment(this.#files, file, commentFromInput(value)),
+      );
+    });
   }
 
   #startAsk(): void {
@@ -877,30 +923,18 @@ export class WalkthroughViewer implements ExtensionRows {
     }
     const { line } = entry.row;
 
-    const popup = new TextInputPopup(
-      this.#theme,
+    this.#openTextInput(
       `ask L${diffLineNumber(line)}`,
       line.qa?.question ?? "",
-      {
-        onSubmit: (value: string) => {
-          this.#popup = null;
-          const question = value.trim();
-          if (question) {
-            const initial: AskingQa = { status: "asking", question, text: "" };
-            this.#setFiles(setLineQa(this.#files, line, initial));
-            this.#asker.ask(this.#current.file.path, line, initial, question);
-          }
-          this.#ui.requestRender();
-        },
-        onCancel: () => {
-          this.#popup = null;
-          this.#ui.requestRender();
-        },
+      (value) => {
+        const question = value.trim();
+        if (question) {
+          const initial: AskingQa = { status: "asking", question, text: "" };
+          this.#setFiles(setLineQa(this.#files, line, initial));
+          this.#asker.ask(this.#current.file.path, line, initial, question);
+        }
       },
     );
-
-    this.#popup = popup;
-    this.#ui.requestRender();
   }
 
   #finish(): void {

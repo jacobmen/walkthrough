@@ -3,7 +3,14 @@ import type {
   ExtensionUiHost,
 } from "@oh-my-pi/pi-coding-agent";
 
-import type { DiffFile, DiffHunk, DiffLine, LineQa } from "./diff";
+import {
+  type Comment,
+  commentFromInput,
+  type DiffFile,
+  type DiffHunk,
+  type DiffLine,
+  type LineQa,
+} from "./diff";
 
 type ContextLine = Extract<DiffLine, { kind: "context" }>;
 type AddLine = Extract<DiffLine, { kind: "add" }>;
@@ -14,13 +21,41 @@ export interface LineExtras {
   readonly qa?: LineQa;
 }
 
+export function testComment(raw: string): Comment {
+  const parsed = commentFromInput(raw);
+  if (parsed === undefined) {
+    throw new Error(`invalid test comment: ${JSON.stringify(raw)}`);
+  }
+  return parsed;
+}
+
+function normalizeExtras(extra?: LineExtras): {
+  readonly comment?: Comment;
+  readonly qa?: LineQa;
+} {
+  const out: { comment?: Comment; qa?: LineQa } = {};
+  if (extra?.comment !== undefined) {
+    out.comment = testComment(extra.comment);
+  }
+  if (extra?.qa !== undefined) {
+    out.qa = extra.qa;
+  }
+  return out;
+}
+
 export function ctx(
   content: string,
   oldLine: number,
   newLine: number,
   extra?: LineExtras,
 ): ContextLine {
-  return { kind: "context", content, oldLine, newLine, ...extra };
+  return {
+    kind: "context",
+    content,
+    oldLine,
+    newLine,
+    ...normalizeExtras(extra),
+  };
 }
 
 export function add(
@@ -28,7 +63,7 @@ export function add(
   newLine: number,
   extra?: LineExtras,
 ): AddLine {
-  return { kind: "add", content, newLine, ...extra };
+  return { kind: "add", content, newLine, ...normalizeExtras(extra) };
 }
 
 export function del(
@@ -36,7 +71,7 @@ export function del(
   oldLine: number,
   extra?: LineExtras,
 ): DelLine {
-  return { kind: "del", content, oldLine, ...extra };
+  return { kind: "del", content, oldLine, ...normalizeExtras(extra) };
 }
 
 export function textFile(

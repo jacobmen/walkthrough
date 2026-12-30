@@ -8,7 +8,14 @@ import {
   reconcileFile,
   type ReconcileOutcome,
 } from "./sync";
-import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
+import {
+  add,
+  binaryFile,
+  ctx,
+  del,
+  testComment,
+  textFile,
+} from "./test-fixtures";
 
 /** Narrows a reconcile outcome so tests can read the text file's hunks. */
 function asText(outcome: ReconcileOutcome): {
@@ -87,7 +94,7 @@ describe("reconcileFile", () => {
     const moved = outcome.file.hunks[0]!.lines[1]!;
 
     expect(moved).not.toBe(fresh.hunks[0]!.lines[1]!);
-    expect(moved.comment).toBe("keep me");
+    expect(moved.comment?.text).toBe("keep me");
     expect(outcome.file.hunks[0]!.lines[0]!).toBe(fresh.hunks[0]!.lines[0]!);
   });
 
@@ -168,7 +175,9 @@ describe("reconcileFile", () => {
     expect(outcome.file.hunks[0]!.lines[0]!).not.toBe(
       fresh.hunks[0]!.lines[0]!,
     );
-    expect(outcome.file.hunks[0]!.lines[0]!.comment).toBe("still relevant");
+    expect(outcome.file.hunks[0]!.lines[0]!.comment?.text).toBe(
+      "still relevant",
+    );
   });
 
   test("a del annotation reattaches to the restored context line", () => {
@@ -187,7 +196,7 @@ describe("reconcileFile", () => {
     const outcome = asText(reconcileFile(old, fresh));
 
     expect(outcome.dropped).toEqual([]);
-    expect(outcome.file.hunks[0]!.lines[0]!.comment).toBe("back");
+    expect(outcome.file.hunks[0]!.lines[0]!.comment?.text).toBe("back");
   });
 
   test("a line outside all fresh hunks drops", () => {
@@ -239,8 +248,79 @@ describe("reconcileFile", () => {
     const target = outcome.file.hunks[0]!.lines[1]!;
 
     expect(target).not.toBe(fresh.hunks[0]!.lines[1]!);
-    expect(target.comment).toBe("note");
+    expect(target.comment?.text).toBe("note");
     expect(target.qa).toBe(qa);
+  });
+
+  test("a file comment carries onto the unchanged fresh file", () => {
+    const old = {
+      ...textFile(
+        "f.ts",
+        [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("one", 1, 1)] }],
+        "one\n",
+      ),
+      comment: testComment("file note"),
+    };
+    const fresh = textFile(
+      "f.ts",
+      [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("one", 1, 1)] }],
+      "one\n",
+    );
+
+    const outcome = reconcileFile(old, fresh);
+
+    expect(outcome.file).not.toBe(fresh);
+    expect(outcome.file.comment?.text).toBe("file note");
+    expect(outcome.dropped).toEqual([]);
+  });
+
+  test("a file comment carries across a moved line", () => {
+    const old = {
+      ...textFile(
+        "f.ts",
+        [
+          {
+            header: "@@ -1,2 +1,2 @@",
+            lines: [ctx("one", 1, 1), ctx("two", 2, 2)],
+          },
+        ],
+        "one\ntwo\n",
+      ),
+      comment: testComment("file note"),
+    };
+    const fresh = textFile(
+      "f.ts",
+      [
+        {
+          header: "@@ -1,3 +1,3 @@",
+          lines: [ctx("zero", 1, 1), ctx("one", 2, 2), ctx("two", 3, 3)],
+        },
+      ],
+      "zero\none\ntwo\n",
+    );
+
+    const outcome = reconcileFile(old, fresh);
+
+    expect(outcome.file.comment?.text).toBe("file note");
+  });
+
+  test("a file comment survives a text-to-binary transition; line comments drop", () => {
+    const line = ctx("one", 1, 1, { comment: "line note" });
+    const old = {
+      ...textFile(
+        "f.ts",
+        [{ header: "@@ -1,1 +1,1 @@", lines: [line] }],
+        "one\n",
+      ),
+      comment: testComment("file note"),
+    };
+    const fresh = binaryFile("f.bin");
+
+    const outcome = reconcileFile(old, fresh);
+
+    expect(outcome.file.kind).toBe("binary");
+    expect(outcome.file.comment?.text).toBe("file note");
+    expect(outcome.dropped).toEqual([line]);
   });
 
   test("a fresh binary file drops every annotation", () => {
@@ -291,8 +371,8 @@ describe("reconcileFile", () => {
     const outcome = asText(reconcileFile(old, fresh));
 
     expect(outcome.dropped).toEqual([]);
-    expect(outcome.file.hunks[0]!.lines[0]!.comment).toBe("c1");
-    expect(outcome.file.hunks[0]!.lines[2]!.comment).toBe("c2");
+    expect(outcome.file.hunks[0]!.lines[0]!.comment?.text).toBe("c1");
+    expect(outcome.file.hunks[0]!.lines[2]!.comment?.text).toBe("c2");
   });
 
   test("a contested target goes to the earlier annotation; the later drops untouched", () => {
@@ -319,9 +399,9 @@ describe("reconcileFile", () => {
 
     const outcome = asText(reconcileFile(old, fresh));
 
-    expect(outcome.file.hunks[0]!.lines[0]!.comment).toBe("c1");
+    expect(outcome.file.hunks[0]!.lines[0]!.comment?.text).toBe("c1");
     expect(outcome.dropped).toEqual([second]);
-    expect(second.comment).toBe("c2");
+    expect(second.comment?.text).toBe("c2");
     expect(outcome.file.hunks[0]!.lines[1]!).toBe(fresh.hunks[0]!.lines[1]!);
   });
 
@@ -424,6 +504,28 @@ describe("reconcileAll", () => {
     expect(outcome.removed).toEqual([{ path: "a.ts", annotated: [line] }]);
     expect(outcome.added).toEqual([]);
     expect(outcome.dropped).toEqual([]);
+  });
+
+  test("a file comment carries onto the reconciled file", () => {
+    const old = {
+      ...textFile(
+        "a.ts",
+        [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("k", 1, 1)] }],
+        "k\n",
+      ),
+      comment: testComment("file note"),
+    };
+    const fresh = [
+      textFile(
+        "a.ts",
+        [{ header: "@@ -1,1 +1,1 @@", lines: [ctx("k", 1, 1)] }],
+        "k\n",
+      ),
+    ];
+
+    const outcome = reconcileAll([old], fresh);
+
+    expect(outcome.reconciled[0]!.file.comment?.text).toBe("file note");
   });
 
   test("fresh-only file lands in added and dropped lines carry their path", () => {

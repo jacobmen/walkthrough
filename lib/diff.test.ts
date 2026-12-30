@@ -1,12 +1,24 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  commentFromInput,
   parseHunkHeader,
   parseTreeLocation,
   stampWorktreeTexts,
   unquoteGitPath,
 } from "./diff";
 import { binaryFile, ctx, textFile } from "./test-fixtures";
+
+describe("commentFromInput", () => {
+  test("trims surrounding whitespace", () => {
+    expect(commentFromInput("  padded  ")?.text).toBe("padded");
+  });
+
+  test("empty and whitespace-only input → undefined", () => {
+    expect(commentFromInput("")).toBeUndefined();
+    expect(commentFromInput("   \t ")).toBeUndefined();
+  });
+});
 
 describe("parseHunkHeader", () => {
   test("parses start-only form with count defaulting to 1", () => {

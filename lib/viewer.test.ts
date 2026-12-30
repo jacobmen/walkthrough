@@ -196,7 +196,7 @@ describe("cursor movement and annotate", () => {
     v.press("j");
     v.annotate("c1");
 
-    expect(v.lineAt(1).comment).toBe("c1");
+    expect(v.lineAt(1).comment?.text).toBe("c1");
     expect(v.lineAt(0).comment).toBeUndefined();
   });
 
@@ -206,7 +206,7 @@ describe("cursor movement and annotate", () => {
     v.press("\x1B[B");
     v.annotate("c1");
 
-    expect(v.lineAt(1).comment).toBe("c1");
+    expect(v.lineAt(1).comment?.text).toBe("c1");
   });
 
   test("k moves back up; up arrow stays at the top", () => {
@@ -216,14 +216,14 @@ describe("cursor movement and annotate", () => {
     v.press("k");
     v.annotate("top");
 
-    expect(v.lineAt(0).comment).toBe("top");
+    expect(v.lineAt(0).comment?.text).toBe("top");
 
     const w = makeViewer();
 
     w.press("\x1B[A");
     w.annotate("top");
 
-    expect(w.lineAt(0).comment).toBe("top");
+    expect(w.lineAt(0).comment?.text).toBe("top");
   });
 
   test("j clamps at the last line of the current file", () => {
@@ -234,7 +234,7 @@ describe("cursor movement and annotate", () => {
     }
     v.annotate("last");
 
-    expect(v.lineAt(1).comment).toBe("last");
+    expect(v.lineAt(1).comment?.text).toBe("last");
     expect(v.lineAt(3).comment).toBeUndefined();
   });
 
@@ -261,8 +261,8 @@ describe("file switch", () => {
     v.press("p");
     v.annotate("c1");
 
-    expect(v.lineAt(0).comment).toBe("c1");
-    expect(v.lineAt(2).comment).toBe("c2");
+    expect(v.lineAt(0).comment?.text).toBe("c1");
+    expect(v.lineAt(2).comment?.text).toBe("c2");
   });
 
   test("n/p swap the rendered file", () => {
@@ -311,7 +311,7 @@ describe("file switch", () => {
     v.press("n");
     v.annotate("g");
 
-    expect(v.lineAt(2).comment).toBe("g");
+    expect(v.lineAt(2).comment?.text).toBe("g");
     expect(v.lineAt(3).comment).toBeUndefined();
   });
 
@@ -335,7 +335,7 @@ describe("file switch", () => {
     viewer.annotate("c");
 
     // Cursor unaffected by the no-op switches
-    expect(viewer.lineAt(1).comment).toBe("c");
+    expect(viewer.lineAt(1).comment?.text).toBe("c");
     expect(viewer.render(80)[1]).toContain("[1/1] only.ts");
   });
 });
@@ -354,9 +354,9 @@ describe("cursor position restore across file switches", () => {
     v.annotate("a");
 
     // beta, not alpha
-    expect(v.lineAt(1).comment).toBe("a");
+    expect(v.lineAt(1).comment?.text).toBe("a");
     // Gamma, untouched
-    expect(v.lineAt(2).comment).toBe("b");
+    expect(v.lineAt(2).comment?.text).toBe("b");
   });
 
   test("position survives several intervening switches and wraps back around", () => {
@@ -393,9 +393,9 @@ describe("cursor position restore across file switches", () => {
     viewer.annotate("a");
 
     // beta restored
-    expect(viewer.lineAt(1).comment).toBe("a");
-    expect(viewer.lineAt(2).comment).toBe("b");
-    expect(viewer.lineAt(4).comment).toBe("c");
+    expect(viewer.lineAt(1).comment?.text).toBe("a");
+    expect(viewer.lineAt(2).comment?.text).toBe("b");
+    expect(viewer.lineAt(4).comment?.text).toBe("c");
   });
 
   test("returning to a scrolled file restores the exact visible window", () => {
@@ -460,7 +460,7 @@ describe("cursor position restore across file switches", () => {
     viewer.annotate("a");
 
     // beta restored
-    expect(viewer.lineAt(1).comment).toBe("a");
+    expect(viewer.lineAt(1).comment?.text).toBe("a");
   });
 });
 
@@ -483,7 +483,7 @@ describe("page keys", () => {
 
     viewer.annotate("pd");
 
-    expect(viewer.lineAt(37).comment).toBe("pd");
+    expect(viewer.lineAt(37).comment?.text).toBe("pd");
     expect(diffLineNumber(viewer.lineAt(37))).toBe(38);
   });
 
@@ -502,7 +502,7 @@ describe("page keys", () => {
 
     viewer.annotate("pu");
 
-    expect(viewer.lineAt(0).comment).toBe("pu");
+    expect(viewer.lineAt(0).comment?.text).toBe("pu");
   });
 
   test("ctrl+d advances half a viewport (half of 37 = 18), with a render request, and not done", () => {
@@ -524,7 +524,7 @@ describe("page keys", () => {
 
     viewer.annotate("cd");
 
-    expect(viewer.lineAt(18).comment).toBe("cd");
+    expect(viewer.lineAt(18).comment?.text).toBe("cd");
     expect(diffLineNumber(viewer.lineAt(18))).toBe(19);
   });
 
@@ -563,7 +563,7 @@ describe("page keys", () => {
 
     viewer.annotate("cd");
 
-    expect(viewer.lineAt(49).comment).toBe("cd");
+    expect(viewer.lineAt(49).comment?.text).toBe("cd");
   });
 
   test("ctrl+u scrolls back up; two presses undo two and line0 is back on screen", () => {
@@ -585,7 +585,7 @@ describe("page keys", () => {
 
     const out = viewer.render(80);
 
-    expect(viewer.lineAt(0).comment).toBe("cu");
+    expect(viewer.lineAt(0).comment?.text).toBe("cu");
     expect(out.some((line) => line.includes("line0"))).toBe(true);
   });
 });
@@ -607,7 +607,7 @@ describe("annotate prompt lifecycle", () => {
     v.press("j");
     v.annotate("c2");
 
-    expect(v.lineAt(1).comment).toBe("c2");
+    expect(v.lineAt(1).comment?.text).toBe("c2");
   });
 
   test("annotating a commented line prefills; untouched submit keeps the comment", () => {
@@ -619,7 +619,7 @@ describe("annotate prompt lifecycle", () => {
     // Submit untouched
     v.press("\r");
 
-    expect(v.lineAt(0).comment).toBe("keep me");
+    expect(v.lineAt(0).comment?.text).toBe("keep me");
   });
 
   test("submitting an emptied value deletes an existing comment", () => {
@@ -685,6 +685,148 @@ describe("annotate popup", () => {
 
     expect(content).toContain("xxxxxxxxxx");
     expect(content).not.toContain("abcdefghij");
+  });
+});
+
+describe("file annotate (A)", () => {
+  test("A opens the whole-file prompt and the text lands on the file comment", () => {
+    const v = makeViewer();
+
+    v.press("A");
+
+    const boxTop = v.render(80).find((row) => row.includes("annotate file"));
+
+    expect(boxTop).toBeDefined();
+    expect(boxTop!.includes("╭─ annotate file")).toBe(true);
+
+    for (const ch of "rename this module") {
+      v.press(ch);
+    }
+    v.press("\r");
+
+    expect(v.files()[0]!.comment?.text).toBe("rename this module");
+    expect(v.files()[1]!.comment).toBeUndefined();
+  });
+
+  test("reopening A prefills the existing comment; submitting untouched keeps it", () => {
+    const viewer = makeViewer();
+
+    viewer.press("A");
+    for (const ch of "keep me") {
+      viewer.press(ch);
+    }
+    viewer.press("\r");
+
+    // Reopen; the popup is prefilled, so submitting untouched keeps it.
+    viewer.press("A");
+    viewer.press("\r");
+
+    expect(viewer.files()[0]!.comment?.text).toBe("keep me");
+  });
+
+  test("an emptied submit clears an existing file comment", () => {
+    const viewer = makeViewer();
+
+    viewer.press("A");
+    for (const ch of "temporary") {
+      viewer.press(ch);
+    }
+    viewer.press("\r");
+
+    viewer.press("A");
+    for (let i = 0; i < 12; i++) {
+      viewer.press("\x7f");
+    }
+    viewer.press("\r");
+
+    expect(viewer.files()[0]!.comment).toBeUndefined();
+  });
+
+  test("a file comment renders ● on the pinned header and a body row above the first hunk header", () => {
+    const v = makeViewer();
+
+    v.press("A");
+    for (const ch of "file note") {
+      v.press(ch);
+    }
+    v.press("\r");
+
+    const out = v.render(80);
+
+    expect(out[1]).toContain("a.ts (modified) ●");
+
+    const hunkIndex = out.findIndex((row) => row.includes("@@ -1,2 +1,2 @@"));
+    const noteIndex = out.findIndex((row) => row.includes("● file note"));
+
+    expect(hunkIndex).toBeGreaterThan(0);
+    expect(noteIndex).toBeGreaterThan(0);
+    expect(noteIndex).toBeLessThan(hunkIndex);
+  });
+
+  test("A annotates a binary file: placeholder then annotation row", () => {
+    const files: NonEmpty<DiffFile> = [binaryFile("img.png")];
+    const { ui } = fakeUi(40);
+    const v = buildHarness({ files, ui });
+
+    v.press("A");
+    for (const ch of "rebuilt asset") {
+      v.press(ch);
+    }
+    v.press("\r");
+
+    const out = v.render(80);
+
+    expect(v.files()[0]!.comment?.text).toBe("rebuilt asset");
+
+    const placeholderIndex = out.findIndex((row) =>
+      row.includes("binary file — not displayed"),
+    );
+    const noteIndex = out.findIndex((row) => row.includes("● rebuilt asset"));
+
+    expect(placeholderIndex).toBeGreaterThan(0);
+    expect(noteIndex).toBeGreaterThan(placeholderIndex);
+  });
+
+  test("a whitespace-only submit clears the file comment", () => {
+    const viewer = makeViewer();
+
+    viewer.press("A");
+    for (const ch of "temporary") {
+      viewer.press(ch);
+    }
+    viewer.press("\r");
+
+    viewer.press("A");
+    for (let i = 0; i < 12; i++) {
+      viewer.press("\x7f");
+    }
+    for (let i = 0; i < 3; i++) {
+      viewer.press(" ");
+    }
+    viewer.press("\r");
+
+    expect(viewer.files()[0]!.comment).toBeUndefined();
+  });
+
+  test("the header ● survives truncation on a long path", () => {
+    const files: NonEmpty<DiffFile> = [
+      textFile("a-very-long-directory-name/module-with-a-long-name.ts", [
+        { header: "@@", lines: [add("x", 1)] },
+      ]),
+    ];
+    const { ui } = fakeUi(40);
+    const v = buildHarness({ files, ui });
+
+    v.press("A");
+    for (const ch of "note") {
+      v.press(ch);
+    }
+    v.press("\r");
+
+    const header = v.render(40)[1]!;
+
+    expect(header).toContain("●");
+    expect(visibleWidth(header)).toBeLessThanOrEqual(40);
   });
 });
 
@@ -1060,7 +1202,7 @@ describe("ignored keys", () => {
     // Cursor never moved off the first line
     v.annotate("c1");
 
-    expect(v.lineAt(0).comment).toBe("c1");
+    expect(v.lineAt(0).comment?.text).toBe("c1");
   });
 });
 
@@ -1071,7 +1213,7 @@ describe("gg and G jumps", () => {
     v.press("G");
     v.annotate("last");
 
-    expect(v.lineAt(1).comment).toBe("last");
+    expect(v.lineAt(1).comment?.text).toBe("last");
     expect(v.lineAt(3).comment).toBeUndefined();
   });
 
@@ -1083,7 +1225,7 @@ describe("gg and G jumps", () => {
     v.press("g");
     v.annotate("top");
 
-    expect(v.lineAt(0).comment).toBe("top");
+    expect(v.lineAt(0).comment?.text).toBe("top");
   });
 
   test("lone g shows the pending indicator and requests a render", () => {
@@ -1104,7 +1246,7 @@ describe("gg and G jumps", () => {
     // Cursor never moved off the first line
     v.annotate("c1");
 
-    expect(v.lineAt(0).comment).toBe("c1");
+    expect(v.lineAt(0).comment?.text).toBe("c1");
   });
 
   test("a key after g that is not g is dropped", () => {
@@ -1121,7 +1263,7 @@ describe("gg and G jumps", () => {
     // A works again after the reset
     v.annotate("c");
 
-    expect(v.lineAt(1).comment).toBe("c");
+    expect(v.lineAt(1).comment?.text).toBe("c");
   });
 
   test("pending g resets after a completed sequence", () => {
@@ -1135,7 +1277,7 @@ describe("gg and G jumps", () => {
     v.press("j");
     v.annotate("c");
 
-    expect(v.lineAt(1).comment).toBe("c");
+    expect(v.lineAt(1).comment?.text).toBe("c");
   });
 
   test("escape while pending is dropped; next escape quits", () => {
@@ -1407,8 +1549,8 @@ describe("render shape", () => {
     v.press("j");
     v.annotate("second");
 
-    expect(v.lineAt(0).comment).toBe("first");
-    expect(v.lineAt(1).comment).toBe("second");
+    expect(v.lineAt(0).comment?.text).toBe("first");
+    expect(v.lineAt(1).comment?.text).toBe("second");
   });
 });
 
@@ -1593,6 +1735,8 @@ describe("help overlay", () => {
     "gg",
     "G",
     "q / esc",
+    "A",
+    "annotate the whole file",
     "toggle this help",
   ];
 
@@ -1677,7 +1821,7 @@ describe("help overlay", () => {
     v.press("j");
     v.annotate("moved");
 
-    expect(v.lineAt(1).comment).toBe("moved");
+    expect(v.lineAt(1).comment?.text).toBe("moved");
   });
 });
 
@@ -1810,7 +1954,7 @@ describe("o — open in editor and resync", () => {
     expect(final[0]!.path).toBe("a.ts");
     // The recaptured file landed: only the fresh tree carries "tail".
     expect(lineBy(final, "tail").kind).toBe("add");
-    expect(lineBy(final, "beta").comment).toBe("c1");
+    expect(lineBy(final, "beta").comment?.text).toBe("c1");
   });
 
   test("the last file reverting clears its comments and finishes", async () => {
@@ -2014,7 +2158,7 @@ describe("r — rescan and reconcile", () => {
     }
 
     // The annotation followed beta into the shifted fresh capture.
-    expect(beta.comment).toBe("c1");
+    expect(beta.comment?.text).toBe("c1");
     expect(beta.newLine).toBe(3);
 
     // k.ts is gone from the tree with its annotations.

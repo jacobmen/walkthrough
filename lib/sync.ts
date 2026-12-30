@@ -1,6 +1,6 @@
 import { diffLineRunsWithin } from "@oh-my-pi/pi-natives";
 
-import type { DiffFile, DiffLine, LineQa } from "./diff";
+import type { Comment, DiffFile, DiffLine, LineQa } from "./diff";
 import { annotatedLines } from "./review-model";
 
 const MAX_EDIT_LINES = 1000;
@@ -66,11 +66,21 @@ export function reconcileFile(
   const annotated = annotatedLines(old);
   const lineMap = computeLineMap(old, fresh);
   const dropped: DiffLine[] = [];
+
   if (fresh.kind !== "text") {
-    return { file: fresh, lineMap, dropped: [...annotated] };
+    return {
+      file:
+        old.comment === undefined ? fresh : { ...fresh, comment: old.comment },
+      lineMap,
+      dropped: [...annotated],
+    };
   }
+
+  const carried: Extract<DiffFile, { kind: "text" }> =
+    old.comment === undefined ? fresh : { ...fresh, comment: old.comment };
   const byNewLine = new Map<number, DiffLine>();
   const byOldLine = new Map<number, DiffLine>();
+
   for (const hunk of fresh.hunks) {
     for (const line of hunk.lines) {
       if (line.kind !== "del") {
@@ -82,7 +92,7 @@ export function reconcileFile(
     }
   }
   const claimed = new Set<DiffLine>();
-  const patches = new Map<DiffLine, { comment?: string; qa?: LineQa }>();
+  const patches = new Map<DiffLine, { comment?: Comment; qa?: LineQa }>();
 
   function matchingFreshLine(line: DiffLine): DiffLine | undefined {
     if (line.kind === "del") {
@@ -113,7 +123,7 @@ export function reconcileFile(
   }
 
   if (patches.size === 0) {
-    return { file: fresh, lineMap, dropped };
+    return { file: carried, lineMap, dropped };
   }
 
   const hunks = fresh.hunks.map((hunk) => {
@@ -130,7 +140,7 @@ export function reconcileFile(
     }
     return hunkChanged ? { ...hunk, lines } : hunk;
   });
-  return { file: { ...fresh, hunks }, lineMap, dropped };
+  return { file: { ...carried, hunks }, lineMap, dropped };
 }
 
 export interface RemovedFile {

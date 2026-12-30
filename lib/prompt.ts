@@ -1,7 +1,5 @@
 import { type DiffFile, type DiffLine, diffLineNumber } from "./diff";
 
-type CommentedLine = DiffLine & { readonly comment: string };
-
 /** `+content`/`-content`/`content` snapshot plus the ` (removed)` suffix for del lines. */
 function linePointParts(line: DiffLine): { snapshot: string; removed: string } {
   let prefix = "";
@@ -16,32 +14,31 @@ function linePointParts(line: DiffLine): { snapshot: string; removed: string } {
   };
 }
 
-/**
- * Build the omp prompt from commented diff lines, grouped by file in diff order.
- * Returns "" when no comments exist.
- */
 export function buildAnnotationsPrompt(files: readonly DiffFile[]): string {
   const sections: string[] = [];
   for (const file of files) {
-    if (file.kind !== "text") {
-      continue;
+    const points: string[] = [];
+
+    if (file.comment !== undefined) {
+      points.push(`- Whole file\n  Comment: ${file.comment.text}`);
     }
-    const commented: CommentedLine[] = [];
-    for (const hunk of file.hunks) {
-      for (const line of hunk.lines) {
-        const comment = line.comment?.trim();
-        if (comment !== undefined && comment !== "") {
-          commented.push({ ...line, comment });
+
+    if (file.kind === "text") {
+      for (const hunk of file.hunks) {
+        for (const line of hunk.lines) {
+          if (line.comment !== undefined) {
+            const { snapshot, removed } = linePointParts(line);
+            points.push(
+              `- Line ${diffLineNumber(line)}${removed}: ${snapshot}\n  Comment: ${line.comment.text}`,
+            );
+          }
         }
       }
     }
-    if (commented.length === 0) {
+
+    if (points.length === 0) {
       continue;
     }
-    const points = commented.map((line) => {
-      const { snapshot, removed } = linePointParts(line);
-      return `- Line ${diffLineNumber(line)}${removed}: ${snapshot}\n  Comment: ${line.comment}`;
-    });
     sections.push(`${file.path}:\n${points.join("\n")}`);
   }
   if (sections.length === 0) {

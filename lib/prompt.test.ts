@@ -5,7 +5,14 @@ import {
   buildQuestionPrompt,
   numberedSource,
 } from "./prompt";
-import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
+import {
+  add,
+  binaryFile,
+  ctx,
+  del,
+  testComment,
+  textFile,
+} from "./test-fixtures";
 
 describe("buildAnnotationsPrompt", () => {
   test("no files → empty string", () => {
@@ -58,26 +65,6 @@ describe("buildAnnotationsPrompt", () => {
     expect(out).toContain("Line 1: kept");
   });
 
-  test("comments are trimmed", () => {
-    const line = add("x", 1, { comment: "  padded  " });
-
-    const out = buildAnnotationsPrompt([
-      textFile("a.ts", [{ header: "@@", lines: [line] }]),
-    ]);
-
-    expect(out).toContain("Comment: padded");
-  });
-
-  test("whitespace-only comments drop the line", () => {
-    const line = add("x", 1, { comment: "   " });
-
-    expect(
-      buildAnnotationsPrompt([
-        textFile("a.ts", [{ header: "@@", lines: [line] }]),
-      ]),
-    ).toBe("");
-  });
-
   test("comments from multiple files are grouped per file", () => {
     const l1 = add("a", 1, { comment: "c1" });
     const l2 = add("b", 2, { comment: "c2" });
@@ -91,6 +78,44 @@ describe("buildAnnotationsPrompt", () => {
     expect(out).toContain("two.ts");
     expect(out).toContain("c1");
     expect(out).toContain("c2");
+  });
+
+  test("file-only comment → whole-file point", () => {
+    const files = [
+      {
+        ...textFile("a.ts", [{ header: "@@", lines: [ctx("x", 1, 1)] }]),
+        comment: testComment("drop this module"),
+      },
+    ];
+
+    const out = buildAnnotationsPrompt(files);
+
+    expect(out).toContain("a.ts:\n- Whole file\n  Comment: drop this module");
+    expect(out).not.toContain("- Line ");
+  });
+
+  test("whole-file point precedes the file's line points", () => {
+    const line = add("x", 1, { comment: "line note" });
+    const files = [
+      {
+        ...textFile("a.ts", [{ header: "@@", lines: [line] }]),
+        comment: testComment("file note"),
+      },
+    ];
+
+    const out = buildAnnotationsPrompt(files);
+
+    expect(out.indexOf("Whole file")).toBeLessThan(out.indexOf("Line 1"));
+  });
+
+  test("binary file with a comment gets its own section with no line numbers", () => {
+    const out = buildAnnotationsPrompt([
+      { ...binaryFile("logo.png"), comment: testComment("regenerated") },
+    ]);
+
+    expect(out).toBe(
+      "Address each of the points below:\n\nlogo.png:\n- Whole file\n  Comment: regenerated\n",
+    );
   });
 });
 

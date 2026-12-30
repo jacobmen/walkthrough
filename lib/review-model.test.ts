@@ -18,11 +18,19 @@ import {
   restoredCursor,
   retargetQa,
   setComment,
+  setFileComment,
   setLineQa,
   stripAnswers,
   stripComments,
 } from "./review-model";
-import { add, binaryFile, ctx, del, textFile } from "./test-fixtures";
+import {
+  add,
+  binaryFile,
+  ctx,
+  del,
+  testComment,
+  textFile,
+} from "./test-fixtures";
 
 describe("lineCounts", () => {
   function hunk(lines: readonly DiffLine[]): {
@@ -200,6 +208,40 @@ describe("buildRows", () => {
       { rowIndex: 3, row: { kind: "diffLine", line: l2 } },
     ]);
   });
+
+  test("file comment → annotation row before the first hunk header, outside the cursor", () => {
+    const l1 = add("x", 1);
+    const file = {
+      ...textFile("f.ts", [{ header: "@@", lines: [l1] }]),
+      comment: testComment("file note"),
+    };
+
+    const { rows, cursorRows } = buildRows(file);
+
+    expect(rows).toEqual([
+      { kind: "annotation", text: "file note" },
+      { kind: "hunkHeader", header: "@@" },
+      { kind: "diffLine", line: l1 },
+    ]);
+    expect(cursorRows).toEqual([
+      { rowIndex: 2, row: { kind: "diffLine", line: l1 } },
+    ]);
+  });
+
+  test("binary file comment → annotation row after the placeholder, no cursor rows", () => {
+    const file = {
+      ...binaryFile("img.png"),
+      comment: testComment("rebuilt asset"),
+    };
+
+    const { rows, cursorRows } = buildRows(file);
+
+    expect(rows).toEqual([
+      { kind: "placeholder" },
+      { kind: "annotation", text: "rebuilt asset" },
+    ]);
+    expect(cursorRows).toEqual([]);
+  });
 });
 
 describe("moveCursor", () => {
@@ -282,6 +324,17 @@ describe("countComments", () => {
 
     expect(countComments(files)).toBe(2);
   });
+
+  test("file comments count for both kinds on top of line comments", () => {
+    const l = add("x", 1, { comment: "line" });
+    const text = {
+      ...textFile("a.ts", [{ header: "@@", lines: [l] }]),
+      comment: testComment("file"),
+    };
+    const bin = { ...binaryFile("b.png"), comment: testComment("asset") };
+
+    expect(countComments([text, bin])).toBe(3);
+  });
 });
 
 describe("setComment", () => {
@@ -291,9 +344,9 @@ describe("setComment", () => {
     for (const target of targets) {
       const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
 
-      const next = setComment(files, target, "note");
+      const next = setComment(files, target, testComment("note"));
 
-      expect(lineAt(next, 0, 0, 0).comment).toBe("note");
+      expect(lineAt(next, 0, 0, 0).comment?.text).toBe("note");
     }
   });
 
@@ -305,13 +358,13 @@ describe("setComment", () => {
       textFile("two.ts", [{ header: "@@", lines: [target] }]),
     ];
 
-    const next = setComment(files, target, "note");
+    const next = setComment(files, target, testComment("note"));
     const updated = lineAt(next, 1, 0, 0);
 
     expect(next[0]).toBe(files[0]);
     expect(lineAt(next, 0, 0, 0)).toBe(untouched);
     expect(updated).not.toBe(target);
-    expect(updated.comment).toBe("note");
+    expect(updated.comment?.text).toBe("note");
   });
 
   test("an undefined comment omits the key entirely", () => {
@@ -336,11 +389,11 @@ describe("setComment", () => {
     const target = add("a", 1, { qa: streaming });
     const files = [textFile("a.ts", [{ header: "@@", lines: [target] }])];
 
-    const next = setComment(files, target, "note");
+    const next = setComment(files, target, testComment("note"));
 
     const updated = lineAt(next, 0, 0, 0);
 
-    expect(updated.comment).toBe("note");
+    expect(updated.comment?.text).toBe("note");
     expect(updated.qa).toBe(streaming);
   });
 
@@ -350,7 +403,51 @@ describe("setComment", () => {
     ];
     const notInTree = add("absent", 1);
 
-    expect(setComment(files, notInTree, "note")).toBe(files);
+    expect(setComment(files, notInTree, testComment("note"))).toBe(files);
+  });
+});
+
+describe("setFileComment", () => {
+  test("sets the comment on the matched file by identity", () => {
+    const target = textFile("a.ts", [
+      { header: "@@", lines: [ctx("x", 1, 1)] },
+    ]);
+    const other = binaryFile("b.png");
+    const files = [target, other];
+
+    const next = setFileComment(files, target, testComment("note"));
+
+    expect(next[0]).not.toBe(target);
+    expect(next[0]!.comment?.text).toBe("note");
+    expect(next[1]).toBe(other);
+  });
+
+  test("clears with undefined and omits the key entirely", () => {
+    const target = {
+      ...textFile("a.ts", [{ header: "@@", lines: [ctx("x", 1, 1)] }]),
+      comment: testComment("old"),
+    };
+
+    const next = setFileComment([target], target, undefined);
+
+    expect(!("comment" in next[0]!)).toBe(true);
+  });
+
+  test("a file that is not in the tree → the input array is returned as-is", () => {
+    const files = [
+      textFile("a.ts", [{ header: "@@", lines: [ctx("x", 1, 1)] }]),
+    ];
+    const stranger = textFile("absent.ts", []);
+
+    expect(setFileComment(files, stranger, testComment("note"))).toBe(files);
+  });
+
+  test("works for binary files", () => {
+    const target = binaryFile("logo.png");
+
+    const next = setFileComment([target], target, testComment("regenerated"));
+
+    expect(next[0]!.comment?.text).toBe("regenerated");
   });
 });
 
@@ -453,6 +550,21 @@ describe("stripComments", () => {
     expect(third.content).toBe("c");
     expect(diffLineNumber(third)).toBe(3);
   });
+
+  test("removes file comments and line comments together", () => {
+    const l = add("a", 1, { comment: "line" });
+    const text = {
+      ...textFile("a.ts", [{ header: "@@", lines: [l] }]),
+      comment: testComment("file"),
+    };
+    const bin = { ...binaryFile("b.png"), comment: testComment("asset") };
+
+    const stripped = stripComments([text, bin]);
+
+    expect(countComments(stripped)).toBe(0);
+    expect(!("comment" in stripped[0]!)).toBe(true);
+    expect(!("comment" in stripped[1]!)).toBe(true);
+  });
 });
 
 describe("stripAnswers", () => {
@@ -474,7 +586,7 @@ describe("stripAnswers", () => {
     const second = lineAt(stripped, 1, 0, 0);
 
     expect(!("qa" in first)).toBe(true);
-    expect(first.comment).toBe("c1");
+    expect(first.comment?.text).toBe("c1");
     expect(!("qa" in second)).toBe(true);
   });
 });

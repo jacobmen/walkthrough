@@ -211,7 +211,7 @@ describe("Resync.openInEditor", () => {
       throw new Error("expected a text file");
     }
 
-    expect(reconciled.hunks[0]!.lines[1]!.comment).toBe("c1");
+    expect(reconciled.hunks[0]!.lines[1]!.comment?.text).toBe("c1");
     expect(reconciled.hunks[0]!.lines[0]!).toBe(fresh.hunks[0]!.lines[0]!);
     expect(fresh.hunks[0]!.lines[1]!.comment).toBeUndefined();
     expect(calls).toEqual([[]]);
@@ -261,7 +261,7 @@ describe("Resync.openInEditor", () => {
     }
 
     expect(reconciled.hunks[0]!.lines[2]!.qa).toBe(qa);
-    expect(reconciled.hunks[0]!.lines[2]!.comment).toBe("note");
+    expect(reconciled.hunks[0]!.lines[2]!.comment?.text).toBe("note");
   });
 
   test("an unchanged file still sweeps and reports no changes", async () => {
@@ -314,7 +314,7 @@ describe("Resync.openInEditor", () => {
       throw new Error("expected a text file");
     }
 
-    expect(reconciled.hunks[0]!.lines[1]!.comment).toBe("c1");
+    expect(reconciled.hunks[0]!.lines[1]!.comment?.text).toBe("c1");
   });
 
   test("a binary file notifies and does nothing", async () => {
@@ -704,7 +704,7 @@ describe("Resync.openInEditor", () => {
       throw new Error("expected a text file");
     }
 
-    expect(reconciled.hunks[0]!.lines[2]!.comment).toBe("note");
+    expect(reconciled.hunks[0]!.lines[2]!.comment?.text).toBe("note");
 
     expect(env.notifications).toEqual([
       {
@@ -787,7 +787,7 @@ describe("Resync.openInEditor", () => {
       throw new Error("expected a text file");
     }
 
-    expect(firstFile.hunks[0]!.lines[2]!.comment).toBe("c1");
+    expect(firstFile.hunks[0]!.lines[2]!.comment?.text).toBe("c1");
 
     // Second sweep: the annotation rides its post-first-sweep coordinates.
     expect([...second.reconciled[0]!.lineMap]).toEqual([1, 2, 4, 5]);
@@ -800,7 +800,7 @@ describe("Resync.openInEditor", () => {
       throw new Error("expected a text file");
     }
 
-    expect(secondFile.hunks[0]!.lines[3]!.comment).toBe("c1");
+    expect(secondFile.hunks[0]!.lines[3]!.comment?.text).toBe("c1");
   });
 });
 

@@ -25,27 +25,39 @@ export type LineQa =
 
 export type AskingQa = Extract<LineQa, { status: "asking" }>;
 
+declare const commentBrand: unique symbol;
+
+export interface Comment {
+  readonly text: string;
+  readonly [commentBrand]: true;
+}
+
+export function commentFromInput(raw: string): Comment | undefined {
+  const text = raw.trim();
+  return text === "" ? undefined : ({ text } as Comment);
+}
+
 export type DiffLine =
   | {
       readonly kind: "context";
       readonly content: string;
       readonly oldLine: number;
       readonly newLine: number;
-      readonly comment?: string;
+      readonly comment?: Comment;
       readonly qa?: LineQa;
     }
   | {
       readonly kind: "add";
       readonly content: string;
       readonly newLine: number;
-      readonly comment?: string;
+      readonly comment?: Comment;
       readonly qa?: LineQa;
     }
   | {
       readonly kind: "del";
       readonly content: string;
       readonly oldLine: number;
-      readonly comment?: string;
+      readonly comment?: Comment;
       readonly qa?: LineQa;
     };
 
@@ -65,12 +77,14 @@ export type DiffFile =
       readonly path: string;
       readonly status: FileStatus;
       readonly hunks: readonly DiffHunk[];
+      readonly comment?: Comment;
       readonly worktreeText: string | null;
     }
   | {
       readonly kind: "binary";
       readonly path: string;
       readonly status: FileStatus;
+      readonly comment?: Comment;
     };
 
 interface HunkState {

@@ -1,4 +1,11 @@
-import type { AskingQa, DiffFile, DiffHunk, DiffLine, LineQa } from "./diff";
+import type {
+  AskingQa,
+  Comment,
+  DiffFile,
+  DiffHunk,
+  DiffLine,
+  LineQa,
+} from "./diff";
 
 export type Row =
   | { readonly kind: "placeholder" }
@@ -54,13 +61,19 @@ export function buildRows(file: DiffFile): {
   const rows: Row[] = [];
   if (file.kind === "binary") {
     rows.push({ kind: "placeholder" });
+    if (file.comment !== undefined) {
+      rows.push({ kind: "annotation", text: file.comment.text });
+    }
   } else {
+    if (file.comment !== undefined) {
+      rows.push({ kind: "annotation", text: file.comment.text });
+    }
     for (const hunk of file.hunks) {
       rows.push({ kind: "hunkHeader", header: hunk.header });
       for (const line of hunk.lines) {
         rows.push({ kind: "diffLine", line });
         if (line.comment !== undefined) {
-          rows.push({ kind: "annotation", text: line.comment });
+          rows.push({ kind: "annotation", text: line.comment.text });
         }
         if (line.qa !== undefined) {
           rows.push({ kind: "qa", qa: line.qa });
@@ -116,6 +129,9 @@ export function gutterWidths(rows: readonly Row[]): {
 export function countComments(files: readonly DiffFile[]): number {
   let count = 0;
   for (const file of files) {
+    if (file.comment !== undefined) {
+      count++;
+    }
     if (file.kind !== "text") {
       continue;
     }
@@ -179,7 +195,7 @@ function updateLines(
 export function setComment(
   files: readonly DiffFile[],
   line: DiffLine,
-  comment: string | undefined,
+  comment: Comment | undefined,
 ): readonly DiffFile[] {
   return updateLines(
     files,
@@ -225,9 +241,36 @@ export function retargetQa(
   );
 }
 
-export function stripComments(files: readonly DiffFile[]): readonly DiffFile[] {
-  return updateLines(
+export function setFileComment(
+  files: readonly DiffFile[],
+  file: DiffFile,
+  comment: Comment | undefined,
+): readonly DiffFile[] {
+  return replaceWhere(
     files,
+    (candidate) => candidate === file,
+    (target) => {
+      if (comment === undefined) {
+        const { comment: _comment, ...rest } = target;
+        return rest;
+      }
+      return { ...target, comment };
+    },
+  );
+}
+
+export function stripComments(files: readonly DiffFile[]): readonly DiffFile[] {
+  const fileStripped = replaceWhere(
+    files,
+    (file) => file.comment !== undefined,
+    (file) => {
+      const { comment: _comment, ...rest } = file;
+      return rest;
+    },
+  );
+
+  return updateLines(
+    fileStripped,
     (line) => line.comment !== undefined,
     (line) => {
       const { comment: _comment, ...rest } = line;
