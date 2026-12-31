@@ -451,6 +451,22 @@ export class WalkthroughViewer implements ExtensionRows {
         },
       },
       {
+        key: "x",
+        label: "x",
+        description: "delete the comment under the cursor",
+        run: () => {
+          this.#deleteLineComment();
+        },
+      },
+      {
+        key: "shift+x",
+        label: "X",
+        description: "delete the file comment",
+        run: () => {
+          this.#deleteFileComment();
+        },
+      },
+      {
         key: "e",
         label: "e",
         description: "ask about the cursor line",
@@ -892,7 +908,7 @@ export class WalkthroughViewer implements ExtensionRows {
     const { line } = entry.row;
 
     this.#openTextInput(
-      `annotate L${diffLineNumber(line)}`,
+      `${line.comment === undefined ? "annotate" : "edit"} L${diffLineNumber(line)}`,
       line.comment?.text ?? "",
       (value) => {
         this.#setFiles(setComment(this.#files, line, commentFromInput(value)));
@@ -906,11 +922,39 @@ export class WalkthroughViewer implements ExtensionRows {
     }
     const { file } = this.#current;
 
-    this.#openTextInput("annotate file", file.comment?.text ?? "", (value) => {
-      this.#setFiles(
-        setFileComment(this.#files, file, commentFromInput(value)),
-      );
-    });
+    this.#openTextInput(
+      `${file.comment === undefined ? "annotate" : "edit"} file`,
+      file.comment?.text ?? "",
+      (value) => {
+        this.#setFiles(
+          setFileComment(this.#files, file, commentFromInput(value)),
+        );
+      },
+    );
+  }
+
+  #deleteLineComment(): void {
+    if (this.#resync.busy) {
+      return;
+    }
+    const entry = this.#current.cursorRows[this.#current.cursor];
+    if (entry === undefined || entry.row.line.comment === undefined) {
+      return;
+    }
+    this.#setFiles(setComment(this.#files, entry.row.line, undefined));
+    this.#ui.requestRender();
+  }
+
+  #deleteFileComment(): void {
+    if (this.#resync.busy) {
+      return;
+    }
+    const { file } = this.#current;
+    if (file.comment === undefined) {
+      return;
+    }
+    this.#setFiles(setFileComment(this.#files, file, undefined));
+    this.#ui.requestRender();
   }
 
   #startAsk(): void {

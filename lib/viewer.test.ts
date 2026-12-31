@@ -616,10 +616,24 @@ describe("annotate prompt lifecycle", () => {
 
     // Input prefilled with "keep me"
     v.press("a");
+
+    expect(v.render(80).some((row) => row.includes("╭─ edit L1"))).toBe(true);
+
     // Submit untouched
     v.press("\r");
 
-    expect(v.lineAt(0).comment?.text).toBe("keep me");
+    expect(v.render(80).some((row) => row.includes("● keep me"))).toBe(true);
+
+    v.press("x");
+    v.press("a");
+
+    expect(v.render(80).some((row) => row.includes("╭─ annotate L1"))).toBe(
+      true,
+    );
+
+    v.press("\x1B");
+
+    expect(v.lineAt(0).comment).toBeUndefined();
   });
 
   test("submitting an emptied value deletes an existing comment", () => {
@@ -688,6 +702,152 @@ describe("annotate popup", () => {
   });
 });
 
+describe("deletion keys", () => {
+  function cursorTheme(): ExtensionTheme {
+    return {
+      fg: (_color: string, text: string) => text,
+      bold: (text: string) => text,
+      bg: (_color: string, text: string) => `[${text}]`,
+      style: (_tokens: string | undefined, text: string) => text,
+    } as unknown as ExtensionTheme;
+  }
+
+  function makeCursorViewer() {
+    const lines = [
+      add("alpha", 1),
+      add("beta", 2),
+      add("gamma", 1),
+      add("delta", 2),
+    ];
+    const files: NonEmpty<DiffFile> = [
+      textFile("a.ts", [
+        { header: "@@ -1,2 +1,2 @@", lines: lines.slice(0, 2) },
+      ]),
+      textFile("b.ts", [{ header: "@@ -1,2 +1,2 @@", lines: lines.slice(2) }]),
+    ];
+    const { ui } = fakeUi(40);
+    return buildHarness({ files, ui, theme: cursorTheme() });
+  }
+
+  test("x removes only the cursor line comment while other comments survive; cursor stays", () => {
+    const v = makeCursorViewer();
+    v.annotate("first");
+    v.press("A");
+    for (const ch of "file note") {
+      v.press(ch);
+    }
+    v.press("\r");
+    v.press("j");
+    v.annotate("second");
+
+    v.press("x");
+
+    const out = v.render(80);
+
+    expect(out.some((row) => row.includes("[") && row.includes("beta"))).toBe(
+      true,
+    );
+    expect(out.some((row) => row.includes("● first"))).toBe(true);
+    expect(out.some((row) => row.includes("● file note"))).toBe(true);
+    expect(out.some((row) => row.includes("second"))).toBe(false);
+
+    const files = v.files();
+
+    expect(lineBy(files, "beta").comment).toBeUndefined();
+    expect(lineBy(files, "alpha").comment?.text).toBe("first");
+    expect(files[0]!.comment?.text).toBe("file note");
+  });
+
+  test("x on an uncommented line is a no-op", () => {
+    const v = makeViewer();
+    v.annotate("alpha note");
+    v.press("A");
+    for (const ch of "file note") {
+      v.press(ch);
+    }
+    v.press("\r");
+    v.press("j");
+    v.press("x");
+
+    const out = v.render(80);
+
+    expect(out.some((row) => row.includes("● alpha note"))).toBe(true);
+    expect(out.some((row) => row.includes("● file note"))).toBe(true);
+
+    const files = v.files();
+
+    expect(lineBy(files, "beta").comment).toBeUndefined();
+    expect(lineBy(files, "alpha").comment?.text).toBe("alpha note");
+    expect(files[0]!.comment?.text).toBe("file note");
+  });
+
+  test("X removes only the current file comment while line comments survive", () => {
+    const v = makeViewer();
+    v.annotate("first line");
+    v.press("A");
+    for (const ch of "first file") {
+      v.press(ch);
+    }
+    v.press("\r");
+    v.press("n");
+    v.annotate("second line");
+    v.press("A");
+    for (const ch of "second file") {
+      v.press(ch);
+    }
+    v.press("\r");
+
+    v.press("X");
+
+    const out = v.render(80);
+
+    expect(out.some((row) => row.includes("● second file"))).toBe(false);
+    expect(out.some((row) => row.includes("● second line"))).toBe(true);
+
+    const files = v.files();
+
+    expect(files[0]!.comment?.text).toBe("first file");
+    expect(files[1]!.comment).toBeUndefined();
+    expect(lineBy(files, "gamma").comment?.text).toBe("second line");
+    expect(lineBy(files, "alpha").comment?.text).toBe("first line");
+  });
+
+  test("X without a file comment is a no-op", () => {
+    const v = makeViewer();
+    v.annotate("line note");
+
+    v.press("X");
+
+    const out = v.render(80);
+
+    expect(out.some((row) => row.includes("● line note"))).toBe(true);
+
+    const files = v.files();
+
+    expect(files[0]!.comment).toBeUndefined();
+    expect(lineBy(files, "alpha").comment?.text).toBe("line note");
+  });
+
+  test("X removes a file comment on a binary file", () => {
+    const files: NonEmpty<DiffFile> = [binaryFile("img.png")];
+    const { ui } = fakeUi(40);
+    const v = buildHarness({ files, ui });
+
+    v.press("A");
+    for (const ch of "rebuilt asset") {
+      v.press(ch);
+    }
+    v.press("\r");
+    v.press("X");
+
+    const out = v.render(80);
+
+    expect(out.some((row) => row.includes("●"))).toBe(false);
+
+    expect(v.files()[0]!.comment).toBeUndefined();
+  });
+});
+
 describe("file annotate (A)", () => {
   test("A opens the whole-file prompt and the text lands on the file comment", () => {
     const v = makeViewer();
@@ -722,6 +882,35 @@ describe("file annotate (A)", () => {
     viewer.press("\r");
 
     expect(viewer.files()[0]!.comment?.text).toBe("keep me");
+  });
+
+  test("reopening A on a commented file shows edit; X returns it to annotate file", () => {
+    const viewer = makeViewer();
+
+    viewer.press("A");
+    for (const ch of "keep me") {
+      viewer.press(ch);
+    }
+    viewer.press("\r");
+
+    viewer.press("A");
+
+    expect(viewer.render(80).some((row) => row.includes("╭─ edit file"))).toBe(
+      true,
+    );
+
+    viewer.press("\x1B");
+
+    viewer.press("X");
+    viewer.press("A");
+
+    expect(
+      viewer.render(80).some((row) => row.includes("╭─ annotate file")),
+    ).toBe(true);
+
+    viewer.press("\x1B");
+
+    expect(viewer.files()[0]!.comment).toBeUndefined();
   });
 
   test("an emptied submit clears an existing file comment", () => {
@@ -1737,6 +1926,8 @@ describe("help overlay", () => {
     "q / esc",
     "A",
     "annotate the whole file",
+    "delete the comment under the cursor",
+    "delete the file comment",
     "toggle this help",
   ];
 
