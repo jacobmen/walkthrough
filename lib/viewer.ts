@@ -25,7 +25,7 @@ import {
   type DiffFile,
   diffLineNumber,
 } from "./diff";
-import { type HelpEntry, HelpOverlay } from "./help-overlay";
+import { type HelpEntry, HelpOverlay, type HelpSection } from "./help-overlay";
 import {
   command,
   type KeyCommand,
@@ -91,15 +91,27 @@ function rotate(entries: NonEmpty<Entry>, direction: 1 | -1): NonEmpty<Entry> {
   return [head, ...tail];
 }
 
+const HELP_SECTIONS = [
+  "Navigation",
+  "Annotation",
+  "Files",
+  "Exit",
+  "Help",
+] as const;
+
+type HelpSectionTitle = (typeof HELP_SECTIONS)[number];
+
 type BindingSpec =
   | {
       readonly key: KeyId;
+      readonly section: HelpSectionTitle;
       readonly label: string;
       readonly description: string;
       readonly run: () => void;
     }
   | {
       readonly key: KeyId;
+      readonly section: HelpSectionTitle;
       readonly label: string;
       readonly description: string;
       readonly children: Keymap;
@@ -224,6 +236,19 @@ function helpEntries(bindings: readonly BindingSpec[]): HelpEntry[] {
   return entries;
 }
 
+function helpSections(bindings: readonly BindingSpec[]): HelpSection[] {
+  const sections: HelpSection[] = [];
+  for (const title of HELP_SECTIONS) {
+    const entries = helpEntries(
+      bindings.filter((binding) => binding.section === title),
+    );
+    if (entries.length > 0) {
+      sections.push({ title, entries });
+    }
+  }
+  return sections;
+}
+
 function overlayRow(
   row: string,
   box: string,
@@ -232,9 +257,9 @@ function overlayRow(
 ): string {
   const left = sliceColumns(row, 0, indent);
   const gap = " ".repeat(Math.max(0, indent - visibleWidth(left)));
-  return (
-    left + gap + box + sliceColumns(row, indent + visibleWidth(box), width)
-  );
+  const overlaid =
+    left + gap + box + sliceColumns(row, indent + visibleWidth(box), width);
+  return overlaid + " ".repeat(Math.max(0, width - visibleWidth(overlaid)));
 }
 
 export class WalkthroughViewer implements ExtensionRows {
@@ -338,6 +363,7 @@ export class WalkthroughViewer implements ExtensionRows {
     this.#bindings = [
       {
         key: "j",
+        section: "Navigation",
         label: "j / ↓",
         description: "move cursor down",
         run: () => {
@@ -346,6 +372,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "down",
+        section: "Navigation",
         label: "j / ↓",
         description: "move cursor down",
         run: () => {
@@ -354,6 +381,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "k",
+        section: "Navigation",
         label: "k / ↑",
         description: "move cursor up",
         run: () => {
@@ -362,6 +390,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "up",
+        section: "Navigation",
         label: "k / ↑",
         description: "move cursor up",
         run: () => {
@@ -370,6 +399,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "ctrl+f",
+        section: "Navigation",
         label: "ctrl+f",
         description: "page down",
         run: () => {
@@ -378,6 +408,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "ctrl+b",
+        section: "Navigation",
         label: "ctrl+b",
         description: "page up",
         run: () => {
@@ -386,6 +417,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "ctrl+d",
+        section: "Navigation",
         label: "ctrl+d",
         description: "half page down",
         run: () => {
@@ -394,6 +426,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "ctrl+u",
+        section: "Navigation",
         label: "ctrl+u",
         description: "half page up",
         run: () => {
@@ -402,6 +435,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "g",
+        section: "Navigation",
         label: "gg",
         description: "jump to first line",
         children: {
@@ -412,6 +446,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "shift+g",
+        section: "Navigation",
         label: "G",
         description: "jump to last line",
         run: () => {
@@ -420,6 +455,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "n",
+        section: "Navigation",
         label: "n",
         description: "next file",
         run: () => {
@@ -428,6 +464,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "p",
+        section: "Navigation",
         label: "p",
         description: "previous file",
         run: () => {
@@ -436,6 +473,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "a",
+        section: "Annotation",
         label: "a",
         description: "annotate the cursor line",
         run: () => {
@@ -444,6 +482,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "shift+a",
+        section: "Annotation",
         label: "A",
         description: "annotate the whole file",
         run: () => {
@@ -452,6 +491,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "x",
+        section: "Annotation",
         label: "x",
         description: "delete the comment under the cursor",
         run: () => {
@@ -460,6 +500,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "shift+x",
+        section: "Annotation",
         label: "X",
         description: "delete the file comment",
         run: () => {
@@ -468,6 +509,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "e",
+        section: "Annotation",
         label: "e",
         description: "ask about the cursor line",
         run: () => {
@@ -476,6 +518,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "o",
+        section: "Files",
         label: "o",
         description: "open the file in your editor",
         run: () => {
@@ -486,6 +529,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "r",
+        section: "Files",
         label: "r",
         description: "rescan the repository",
         run: () => {
@@ -496,6 +540,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "d",
+        section: "Exit",
         label: "d",
         description: "finish and collect comments",
         run: () => {
@@ -504,6 +549,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "q",
+        section: "Exit",
         label: "q / esc",
         description: "quit (asks when comments exist)",
         run: () => {
@@ -512,6 +558,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "escape",
+        section: "Exit",
         label: "q / esc",
         description: "quit (asks when comments exist)",
         run: () => {
@@ -520,6 +567,7 @@ export class WalkthroughViewer implements ExtensionRows {
       },
       {
         key: "?",
+        section: "Help",
         label: "?",
         description: "toggle this help",
         run: () => {
@@ -1074,7 +1122,7 @@ export class WalkthroughViewer implements ExtensionRows {
     }
     this.#help = new HelpOverlay(
       this.#theme,
-      helpEntries(this.#bindings),
+      helpSections(this.#bindings),
       () => {
         this.#closeHelp();
       },

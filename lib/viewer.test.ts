@@ -1947,6 +1947,64 @@ describe("help overlay", () => {
     }
   });
 
+  test("bindings are grouped under section headings in order", () => {
+    const v = makeViewer();
+    v.press("?");
+
+    const rows = v.render(80);
+    const indent = rows.find((row) => row.includes("╭"))?.indexOf("╭") ?? -1;
+
+    expect(indent).toBeGreaterThanOrEqual(0);
+
+    const boxRows = rows.map((row) => row.slice(indent));
+
+    const groups: readonly {
+      readonly heading: string;
+      readonly labels: readonly string[];
+    }[] = [
+      {
+        heading: "Navigation",
+        labels: [
+          "j / ↓",
+          "k / ↑",
+          "ctrl+f",
+          "ctrl+b",
+          "ctrl+d",
+          "ctrl+u",
+          "gg",
+          "G",
+          "n",
+          "p",
+        ],
+      },
+      { heading: "Annotation", labels: ["a", "A", "x", "X", "e"] },
+      { heading: "Files", labels: ["o", "r"] },
+      { heading: "Exit", labels: ["d", "q / esc"] },
+      { heading: "Help", labels: ["?"] },
+    ];
+
+    const headingRows = groups.map(({ heading }) =>
+      boxRows.findIndex((row) => row.startsWith(`│ ${heading} `)),
+    );
+    let previous = -1;
+    for (const at of headingRows) {
+      expect(at).toBeGreaterThan(previous);
+
+      previous = at;
+    }
+
+    for (const [section, { labels }] of groups.entries()) {
+      const start = headingRows[section]!;
+      const end = headingRows[section + 1] ?? boxRows.length;
+      for (const label of labels) {
+        const at = boxRows.findIndex((row) => row.startsWith(`│ ${label} `));
+
+        expect(at).toBeGreaterThan(start);
+        expect(at).toBeLessThan(end);
+      }
+    }
+  });
+
   test("diff text stays visible beside the box", () => {
     const lines = Array.from({ length: 20 }, (_, i) => add(`line${i}`, i + 1));
     const files: NonEmpty<DiffFile> = [

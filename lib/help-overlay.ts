@@ -9,6 +9,11 @@ export interface HelpEntry {
   readonly description: string;
 }
 
+export interface HelpSection {
+  readonly title: string;
+  readonly entries: readonly HelpEntry[];
+}
+
 /** Small bordered window listing every keybinding, one per line. */
 export class HelpOverlay {
   readonly width: number;
@@ -17,17 +22,33 @@ export class HelpOverlay {
 
   constructor(
     theme: ExtensionTheme,
-    entries: readonly HelpEntry[],
+    sections: readonly HelpSection[],
     onClose: () => void,
   ) {
-    const maxLabelWidth = Math.max(
-      0,
-      ...entries.map((entry) => visibleWidth(entry.label)),
-    );
-    const rows = entries.map((entry) => {
-      const label = theme.fg("accent", entry.label.padEnd(maxLabelWidth));
-      return `${label}  ${entry.description}`;
-    });
+    let maxLabelWidth = 0;
+    for (const section of sections) {
+      for (const entry of section.entries) {
+        maxLabelWidth = Math.max(maxLabelWidth, visibleWidth(entry.label));
+      }
+    }
+
+    const rows: string[] = [];
+    for (const section of sections) {
+      if (section.entries.length === 0) {
+        continue;
+      }
+
+      if (rows.length > 0) {
+        rows.push("");
+      }
+
+      rows.push(theme.bold(section.title));
+      for (const entry of section.entries) {
+        const label = theme.fg("accent", entry.label.padEnd(maxLabelWidth));
+        rows.push(`${label}  ${entry.description}`);
+      }
+    }
+
     const innerWidth = Math.max(0, ...rows.map((row) => visibleWidth(row)));
     this.width = innerWidth + 4;
 
